@@ -33,6 +33,37 @@ it("selects one open call's timing and latest output even when another call star
 	}
 });
 
+it("reports cuts to in-flight bash output in both modes", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "child-snapshot-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const child = { id: "abcdefg", agent: "worker", state: "running" } as const;
+	const step = { id: child.id, agent: child.agent, status: child.state, task: "Test", currentTool: "bash", currentToolCallId: "A" };
+	fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ sessionId: "parent", steps: [step] }));
+	const records = Array.from({ length: 60 }, (_, i) => String(i));
+	for (const { name, result, output } of [
+		{ name: "producer truncation with a short tail", result: { ...partial("done"), details: { truncation: { truncated: true } } }, output: ["done"] },
+		{ name: "60 records with standalone carriage returns", result: partial(records.join("\r")), output: records.slice(-50) },
+	]) {
+		await t.test(name, () => {
+			const calls = new OpenToolCalls();
+			calls.start("A", "bash", {}, 100);
+			calls.update("A", result);
+			const foreground = snapshotChild({ ...child, mode: "foreground", progress: {
+				...step, index: 0, recentTools: [], recentOutput: [], toolCount: 1, tokens: 0, durationMs: 200,
+				inFlightOutput: calls.selected()?.output,
+			} }, 300, "abcdef");
+			fs.writeFileSync(path.join(dir, "events.jsonl"), JSON.stringify({
+				type: "tool_execution_update", subagentStepIndex: 0, toolCallId: "A", partialResult: result,
+			}) + "\n");
+			const background = snapshotChild({ ...child, mode: "background", progress: step, log: { dir, index: 0, sessionId: "parent" } }, 300, "abcdef");
+			const expected = { output, notes: ["Earlier output was cut."] };
+			assert.deepEqual(Object.fromEntries([foreground, background].map(({ mode, output, notes }) => [mode, { output, notes }])), {
+				foreground: expected, background: expected,
+			});
+		});
+	}
+});
+
 it("reports when several short results overflow the completed activity history", () => {
 	const progress = { recentOutput: [] as string[], recentHistoryCut: false };
 	for (let i = 0; i < 50; i++) appendRecentOutput(progress, String(i));

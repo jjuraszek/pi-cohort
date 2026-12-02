@@ -3,12 +3,14 @@ import { extractTextFromContent, extractToolArgsPreview } from "../../shared/uti
 import { resolveCurrentPath } from "./long-running-guard.ts";
 
 type ToolFields = Pick<AgentProgress, "currentToolCallId" | "currentTool" | "currentToolStartedAt" | "currentToolArgs" | "currentPath">;
-type PartialResult = { content?: unknown };
+type PartialResult = { content?: unknown; details?: { truncation?: { truncated?: boolean } } };
 
 export function retainedOutput(name: string, result?: PartialResult): NonNullable<AgentProgress["inFlightOutput"]> {
 	const text = extractTextFromContent(result?.content);
-	const lines = text ? text.slice(-8000).split(/\r?\n/) : [];
-	return { lines: lines.slice(-50), cut: text.length > 8000 || lines.length > 50, partial: name !== "bash" };
+	const lines = text ? text.slice(-8000).split(/\r\n|\r|\n/) : [];
+	const partial = name !== "bash";
+	const cut = (!partial && result?.details?.truncation?.truncated === true) || text.length > 8000 || lines.length > 50;
+	return { lines: lines.slice(-50), cut, partial };
 }
 
 interface Call {
