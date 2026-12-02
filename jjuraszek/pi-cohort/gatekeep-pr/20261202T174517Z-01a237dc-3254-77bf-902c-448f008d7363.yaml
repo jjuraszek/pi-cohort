@@ -1,0 +1,24 @@
+skill: gatekeep-pr
+session: 01a237dc-3254-77bf-902c-448f008d7363
+ts: 2026-12-02T17:45:17Z
+repo: jjuraszek/pi-cohort
+items:
+  - kind: pr
+    key: "#86@fddcdde5a800dca174d2f8e4bea3cc41b5ea6d1b"
+    outcome: merged
+author:
+  name: Jacek Juraszek
+  email: jacek.juraszek@gmail.com
+gauntlet_version: 9.3.0
+models:
+  - anthropic-fable/claude-fable-5-2
+  - github-copilot/gpt-6.2-sol:medium
+  - github-copilot/gpt-6.2-astra:medium
+  - github-copilot/gpt-6.2-astra:high
+  - anthropic-fable/claude-fable-5-2:high
+tokens:
+  input: 1250
+  output: 289916
+  cache_read: 35607070
+  cache_write: 2502574
+cost: 51.717232
