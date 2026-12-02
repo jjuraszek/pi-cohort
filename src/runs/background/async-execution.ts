@@ -16,7 +16,7 @@ import { applyThinkingSuffix } from "../shared/pi-args.ts";
 import { injectSingleOutputInstruction, normalizeSingleOutputOverride, resolveParallelTaskOutputPath, resolveSingleOutputPath, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { buildChainInstructions, isDynamicParallelStep, isParallelStep, resolveStepBehavior, suppressProgressForReadOnlyTask, writeInitialProgressFile, type ChainStep, type ResolvedStepBehavior, type SequentialStep, type StepOverrides } from "../../shared/settings.ts";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
-import { isDynamicRunnerGroup, isParallelGroup, type RunnerStep } from "../shared/parallel-utils.ts";
+import { isDynamicRunnerGroup, isParallelGroup, type RunnerStep, type RunnerSubagentStep } from "../shared/parallel-utils.ts";
 import { getPiSpawnCommand, PiRuntimeLaunchError, type PiRuntimeIdentity } from "../shared/pi-spawn.ts";
 import { ensureJitiCliPath, resolveHostModuleAliases } from "../shared/jiti-cli.ts";
 export { createJitiCliResolver } from "../shared/jiti-cli.ts";
@@ -453,17 +453,7 @@ export function executeAsyncChain(
 	const asyncDir = inheritedNestedRoute
 		? path.join(RUN_STATE_ROOT_DIR, "nested-subagent-runs", inheritedNestedRoute.rootRunId, id)
 		: path.join(ASYNC_DIR, id);
-	try {
-		fs.mkdirSync(path.dirname(asyncDir), { recursive: true });
-		fs.mkdirSync(asyncDir);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return {
-			content: [{ type: "text", text: `Failed to create async run directory '${asyncDir}': ${message}` }],
-			isError: true,
-			details: { mode: resultMode, results: [] },
-		};
-	}
+	const pendingWrites: Array<() => void> = [];
 
 	let progressInstructionCreated = false;
 	const buildStepOverrides = (s: SequentialStep): StepOverrides => {
@@ -526,7 +516,7 @@ export function executeAsyncChain(
 		if (credentialError) throw new AsyncStartValidationError(credentialError);
 		const primaryModel = resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider);
 		const model = applyThinkingSuffix(primaryModel && !candidates.includes(primaryModel) ? candidates[0] : primaryModel, thinking);
-		return {
+		const step: RunnerSubagentStep = {
 			agent: s.agent,
 			task,
 			phase: s.phase,
@@ -560,8 +550,12 @@ export function executeAsyncChain(
 			}),
 			...(s.stopOn ? { stopOn: s.stopOn } : {}),
 			...(s.outputSchema ? { structuredOutputSchema: s.outputSchema } : {}),
-			...(s.outputSchema ? { structuredOutput: createStructuredOutputRuntime(s.outputSchema, path.join(asyncDir, "structured-output")) } : {}),
 		};
+		const schema = s.outputSchema;
+		if (schema) pendingWrites.push(() => {
+			step.structuredOutput = createStructuredOutputRuntime(schema, path.join(asyncDir, "structured-output"));
+		});
+		return step;
 	};
 
 	let flatStepIndex = 0;
@@ -582,7 +576,7 @@ export function executeAsyncChain(
 				});
 				const progressPrecreated = parallelBehaviors.some((behavior) => behavior.progress);
 				if (progressPrecreated) {
-					if (!s.worktree) writeInitialProgressFile(groupCwd);
+					if (!s.worktree) pendingWrites.push(() => writeInitialProgressFile(groupCwd));
 					progressInstructionCreated = true;
 				}
 				return {
@@ -617,7 +611,7 @@ export function executeAsyncChain(
 				const behavior = suppressProgressForReadOnlyTask(resolveStepBehavior(agent, buildStepOverrides(s.parallel), chainSkills), s.parallel.task, originalTask);
 				const progressPrecreated = behavior.progress;
 				if (progressPrecreated) {
-					writeInitialProgressFile(runnerCwd);
+					pendingWrites.push(() => writeInitialProgressFile(runnerCwd));
 					progressInstructionCreated = true;
 				}
 				return {
@@ -645,6 +639,19 @@ export function executeAsyncChain(
 		if (error instanceof UnavailableSubagentSkillError || error instanceof AsyncStartValidationError) return formatAsyncStartError(resultMode, error.message);
 		throw error;
 	}
+
+	try {
+		fs.mkdirSync(path.dirname(asyncDir), { recursive: true });
+		fs.mkdirSync(asyncDir);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			content: [{ type: "text", text: `Failed to create async run directory '${asyncDir}': ${message}` }],
+			isError: true,
+			details: { mode: resultMode, results: [] },
+		};
+	}
+	for (const write of pendingWrites) write();
 
 	let spawnResult: { pid?: number; error?: string } = {};
 	try {
@@ -813,17 +820,6 @@ export function executeAsyncSingle(
 	const asyncDir = inheritedNestedRoute
 		? path.join(RUN_STATE_ROOT_DIR, "nested-subagent-runs", inheritedNestedRoute.rootRunId, id)
 		: path.join(ASYNC_DIR, id);
-	try {
-		fs.mkdirSync(path.dirname(asyncDir), { recursive: true });
-		fs.mkdirSync(asyncDir);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return {
-			content: [{ type: "text", text: `Failed to create async run directory '${asyncDir}': ${message}` }],
-			isError: true,
-			details: { mode: "single" as const, results: [] },
-		};
-	}
 
 	const effectiveOutput = normalizeSingleOutputOverride(params.output, agentConfig.output);
 	const outputPath = resolveSingleOutputPath(effectiveOutput, ctx.cwd, runnerCwd);
@@ -841,6 +837,18 @@ export function executeAsyncSingle(
 	if (credentialError) return formatAsyncStartError("single", credentialError);
 	const primaryModel = resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider);
 	const model = applyThinkingSuffix(primaryModel && !candidates.includes(primaryModel) ? candidates[0] : primaryModel, thinking);
+	try {
+		fs.mkdirSync(path.dirname(asyncDir), { recursive: true });
+		fs.mkdirSync(asyncDir);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			content: [{ type: "text", text: `Failed to create async run directory '${asyncDir}': ${message}` }],
+			isError: true,
+			details: { mode: "single" as const, results: [] },
+		};
+	}
+
 	let spawnResult: { pid?: number; error?: string } = {};
 	try {
 		spawnResult = publishAndSpawnRunner(
