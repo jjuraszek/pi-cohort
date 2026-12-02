@@ -160,6 +160,23 @@ it("a child id selects one assessment or answers its question; invalid questions
 	assert.ok(unlabeled.notes.includes("The model reply named no assessment label."));
 });
 
+it("drops fence delimiters and keeps ordinary list text without backtracking over its prefixes", async (t) => {
+	const { state, check, complete, appendEntry } = setup(t);
+	state.foregroundControls.set("group", { runId: "group", mode: "single", children: new Map([["live-child", { agent: "worker", backend: "native", state: "running" }]]) });
+	const listLine = `-${" ".repeat(10)}`.repeat(8) + "It is still reading.";
+	complete.mock.mockImplementation(async () => reply([
+		"Progressing", "```text", "The tool is open.", "```", "~~~~", "Output is arriving.", "~~~~",
+		"> 1. > - ```", "The file is available.", "> 2) ~~~", listLine,
+	].join("\n")));
+	const started = performance.now();
+	await check("live-child");
+	const elapsedMs = performance.now() - started;
+	const [child] = appendEntry.mock.calls[0].arguments[1].children;
+	assert.equal(child.label, "Progressing");
+	assert.equal(child.text, ["The tool is open.", "Output is arriving.", "The file is available.", listLine].join("\n"));
+	assert.ok(elapsedMs < 500, `Filtering non-fence list text took ${elapsedMs.toFixed(0)}ms`);
+});
+
 it("completion and id resolution use fresh status from this session, even before a reopened session tracks its jobs", async (t) => {
 	const { state, check, complete, completions, notices } = setup(t);
 	const child = { agent: "writer", label: "docs", backend: "native", status: "running" };
@@ -445,6 +462,46 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 		assert.equal(/earlier recent activity was cut/i.test(prompt), !active);
 		assert.equal(/earlier recent activity was cut/i.test(child.notes.join(" ")), !active);
 		if (!active) assert.match(child.recentTools.join("\n"), /bash/);
+	}
+});
+
+it("a foreground fallback exposes no previous call before its first event", async (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "fallback-check-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const { ctx, state, pi, check, appendEntry, complete } = setup(t, root);
+	ctx.sessionManager.getSessionFile = () => path.join(root, "parent.jsonl");
+	const mock = createMockPi();
+	mock.install();
+	t.after(() => mock.uninstall());
+	mock.onCall({ jsonl: [
+		{ ...events.toolStart("bash"), toolCallId: "A" },
+		{ type: "tool_execution_update", toolCallId: "A", toolName: "bash", partialResult: { content: [{ type: "text", text: "Previous attempt output" }] } },
+	], stderr: "rate limit exceeded", exitCode: 1 });
+	mock.onCall({ delay: 1000, output: "Fallback result." });
+	const executor = createSubagentExecutor({ captureRuntime: mock.captureRuntime, state: state as SubagentState,
+		pi: { events: pi.events, getSessionName: () => undefined }, resolveConfig: () => ({ control: { enabled: false } }),
+		tempArtifactsDir: root, getSubagentSessionRoot: () => root, expandTilde: value => value,
+		discoverAgents: () => ({ agents: [makeAgent("scout", { completionGuard: false, model: "mock/first", fallbackModels: ["mock/fallback"] })] }),
+	});
+	let failedOutput: string[] | undefined;
+	const run = executor.execute("fallback-check", { agent: "scout", task: "Print once", async: false }, AbortSignal.timeout(10_000), update => {
+		const progress = update.details?.progress?.[0];
+		if (progress?.status === "failed") failedOutput = progress.inFlightOutput?.lines;
+	}, { ...makeMinimalCtx(root), sessionManager: ctx.sessionManager });
+	try {
+		const deadline = Date.now() + 5000;
+		while (mock.callCount() < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+		assert.equal(mock.callCount(), 2);
+		assert.deepEqual(failedOutput, ["Previous attempt output"]);
+		await check();
+		assert.equal(appendEntry.mock.callCount(), 1);
+		const [child] = appendEntry.mock.calls[0].arguments[1].children;
+		assert.deepEqual([child.tool, child.toolRunningMs, child.output], [undefined, undefined, []]);
+		assert.doesNotMatch(complete.mock.calls[0].arguments[1].messages[0].content, /Previous attempt output|Fallback result\./);
+		const result = await run;
+		assert.deepEqual(result.details.results[0].modelAttempts?.map(attempt => attempt.success), [false, true]);
+	} finally {
+		await run;
 	}
 });
 

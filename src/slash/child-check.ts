@@ -7,6 +7,11 @@ import { isInspectable, listCheckTargets, noteChildEnd, snapshotChild } from "..
 
 const labels = ["Progressing", "Stuck", "Repeating", "Evidence insufficient"] as const;
 
+function isFenceDelimiter(line: string): boolean {
+	const text = line.replace(/^\s*(?:(?:>|(?:[-*+]|\d+[.)])(?=\s))\s*)*/, "");
+	return text.startsWith("```") || text.startsWith("~~~");
+}
+
 async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotChild>, checkedAt: number, question?: string): Promise<ChildCheckEntry["children"][number]> {
 	if (!ctx.model) return { ...child, error: "No model is selected." };
 	const content = [
@@ -29,7 +34,7 @@ async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotCh
 		const reply = await Promise.race([completion, deadline]);
 		if (reply.stopReason === "aborted" || reply.stopReason === "error") throw new Error(reply.errorMessage || "The assessment did not finish.");
 		const lines = reply.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").split(/\r?\n/)
-			.filter((line) => !/^(?:\s|>|[-*+]\s+|\d+[.)]\s+)*(?:`{3,}|~{3,})/.test(line)).join("\n").trim();
+			.filter((line) => !isFenceDelimiter(line)).join("\n").trim();
 		if (!lines) throw new Error("The model returned no text.");
 		if (question) return { ...child, text: lines };
 		const [first, ...rest] = lines.split("\n");

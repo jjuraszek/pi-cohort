@@ -604,6 +604,9 @@ async function runSingleAttempt(
 			finish(1);
 		});
 
+		// The owner can still hold the previous attempt's final snapshot.
+		fireUpdate();
+
 		if (options.signal) {
 			const kill = () => {
 				if (processClosed) return;

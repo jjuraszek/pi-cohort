@@ -103,8 +103,7 @@ function readStep(target: DirectTarget, notes: string[]) {
 	const status = readStatus(dir);
 	const step = status?.steps?.[index];
 	if (status?.sessionId === sessionId && step?.id === target.id) return step;
-	const note = status ? "The child is no longer recorded on the status step." : "The status file could not be read.";
-	if (!notes.includes(note)) notes.push(note);
+	notes.push(status ? "The child is no longer recorded on the status step." : "The status file could not be read.");
 }
 
 export function noteChildEnd(target: DirectTarget, notes: string[]): void {
@@ -115,10 +114,8 @@ export function noteChildEnd(target: DirectTarget, notes: string[]): void {
 }
 
 export function snapshotChild(target: DirectTarget, checkedAt: number, idPrefix: string) {
-	const { id, agent, mode, state, log } = target;
+	const { id, agent, mode, state, log, progress } = target;
 	const notes: string[] = [];
-	const step = log && readStep(target, notes);
-	const progress = step?.status === "running" ? step : target.progress;
 	if (!progress) notes.push(CHILD_PROGRESS_NOT_RECORDED);
 	const output = log && progress?.currentTool && progress.currentToolCallId
 		? readToolOutput(log, progress.currentTool, progress.currentToolCallId, notes)

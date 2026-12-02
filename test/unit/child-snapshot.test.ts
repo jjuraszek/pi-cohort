@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
-import { listCheckTargets, isInspectable, snapshotChild } from "../../src/runs/shared/child-snapshot.ts";
+import { listCheckTargets, isInspectable, noteChildEnd, snapshotChild } from "../../src/runs/shared/child-snapshot.ts";
 import { appendRecentOutput } from "../../src/runs/shared/recent-output.ts";
 import { OpenToolCalls } from "../../src/runs/shared/open-tool-calls.ts";
 import type { SubagentState } from "../../src/shared/types.ts";
@@ -58,6 +58,7 @@ it("reads the selected step and call from status and the tail even when its star
 	fs.unlinkSync(path.join(dir, "events.jsonl"));
 	fs.unlinkSync(path.join(dir, "status.json"));
 	const missing = snapshotChild(target, 320, "abcdef");
+	noteChildEnd(target, missing.notes);
 	for (const reason of [/status file could not be read/i, /event log could not be read/i, /assigned task was not recorded/i, /no update for the in-flight call/i]) assert.match(missing.notes.join(" "), reason);
 	const noProgress = snapshotChild({ ...target, mode: "foreground", progress: undefined, log: undefined }, 320, "abcdef");
 	assert.deepEqual(noProgress.notes, ["Progress has not been recorded yet."]);
@@ -65,4 +66,19 @@ it("reads the selected step and call from status and the tail even when its star
 	assert.match(observations, /The current tool was not recorded\./);
 	assert.doesNotMatch(observations, /No tool call was in flight/);
 	assert.deepEqual([child.agent, child.state, child.mode, child.tool, child.toolRunningMs, child.idleMs, child.output], ["worker", "running", "background", "bash", 220, 20, ["one", "two"]]);
+});
+
+it("snapshots the same background step that qualified as running and native", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "child-snapshot-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const state = { currentSessionId: "parent", asyncJobs: new Map([["job", { asyncId: "job", asyncDir: dir }]]), foregroundControls: new Map(), retainedNestedRoutes: new Map() } as SubagentState;
+	const step = { id: "abcdefg", agent: "worker", status: "running", currentTool: "bash", currentToolStartedAt: 100 };
+	const writeStep = (fields: object) => fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({
+		runId: "job", sessionId: "parent", steps: [{ ...step, ...fields }],
+	}));
+	writeStep({ backend: "native", task: "Native task" });
+	const [target] = listCheckTargets(state).filter(isInspectable);
+	writeStep({ backend: "external", task: "External task", currentTool: "read", currentToolStartedAt: 300 });
+	const child = snapshotChild(target, 320, "abcdef");
+	assert.deepEqual([child.task, child.tool, child.toolRunningMs], ["Native task", "bash", 220]);
 });
