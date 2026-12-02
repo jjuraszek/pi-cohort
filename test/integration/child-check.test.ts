@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { it, type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import registerSubagentExtension from "../../src/extension/index.ts";
+import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/pi-args.ts";
 import { updateBackgroundStopInventory } from "../../src/runs/background/run-id-resolver.ts";
 import { ASYNC_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
 import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
@@ -43,6 +45,22 @@ it("bare /child-check notifies without calling the model or saving a card in an 
 	assert.match(notices[0], /no inspectable .*child.*running/i);
 	assert.equal(complete.mock.callCount(), 0);
 	assert.equal(appendEntry.mock.callCount(), 0);
+});
+
+it("registers the transcript renderer for the saved child-check entry type", (t) => {
+	const registerEntryRenderer = t.mock.fn();
+	const callbacks = new Map<string, () => void>();
+	const previous = process.env[SUBAGENT_CHILD_ENV];
+	delete process.env[SUBAGENT_CHILD_ENV];
+	try {
+		registerSubagentExtension({ registerEntryRenderer, events: createEventBus(), on: (name, fn) => callbacks.set(name, fn),
+			registerTool() {}, registerMessageRenderer() {}, registerCommand() {}, registerShortcut() {} } as unknown as ExtensionAPI);
+		const registered = registerEntryRenderer.mock.calls.find(({ arguments: [type] }) => type === "pi-cohort:child-check:v1");
+		assert.equal(typeof registered?.arguments[1], "function");
+	} finally {
+		callbacks.get("session_shutdown")?.();
+		if (previous !== undefined) process.env[SUBAGENT_CHILD_ENV] = previous;
+	}
 });
 
 it("a child id selects one assessment or answers its question; invalid questions never call the model", async (t) => {

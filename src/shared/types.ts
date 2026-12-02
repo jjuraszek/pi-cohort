@@ -609,6 +609,31 @@ export interface AsyncStartedEvent {
 	nestedRoute?: NestedRouteInfo;
 }
 
+export const CHILD_CHECK_ENTRY = "pi-cohort:child-check:v1";
+
+export interface ChildCheckEntry {
+	checkedAt: number;
+	question?: string;
+	children: Array<{
+		id: string;
+		idPrefix: string;
+		agent: string;
+		mode: "foreground" | "background";
+		state: string;
+		tool?: string;
+		toolRunningMs?: number;
+		idleMs?: number;
+		output: string[];
+		recentOutput: string[];
+		recentTools: string[];
+		task?: string;
+		notes: string[];
+		label?: "Progressing" | "Stuck" | "Repeating" | "Evidence insufficient";
+		text?: string;
+		error?: string;
+	}>;
+}
+
 export type ChildBackend = "undecided" | "native" | "external";
 
 export interface AsyncStatus {

@@ -1,13 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
-import type { SubagentState } from "../shared/types.ts";
+import { CHILD_CHECK_ENTRY, type ChildCheckEntry, type SubagentState } from "../shared/types.ts";
 import { uniqueStopPrefix } from "../runs/background/run-id-resolver.ts";
 import { isInspectable, listCheckTargets, snapshotChild } from "../runs/shared/child-snapshot.ts";
 
-export const CHILD_CHECK_ENTRY = "pi-cohort:child-check:v1";
 const labels = ["Progressing", "Stuck", "Repeating", "Evidence insufficient"] as const;
 
-async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotChild>, checkedAt: number, question?: string) {
+async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotChild>, checkedAt: number, question?: string): Promise<ChildCheckEntry["children"][number]> {
 	if (!ctx.model) return { ...child, error: "No model is selected." };
 	const content = [
 		`Child: ${child.agent} ${child.id}`, `Mode: ${child.mode}`, `State: ${child.state}`,
@@ -82,7 +81,7 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			try {
 				const children = await Promise.all(eligible.map((child) => assess(ctx,
 					snapshotChild(child, checkedAt, uniqueStopPrefix(child.id, targets)), checkedAt, question)));
-				if (live()) pi.appendEntry(CHILD_CHECK_ENTRY, { checkedAt, children, ...(question ? { question } : {}) });
+				if (live()) pi.appendEntry<ChildCheckEntry>(CHILD_CHECK_ENTRY, { checkedAt, children, ...(question ? { question } : {}) });
 			} finally {
 				if (live()) ctx.ui.setStatus("child-check", undefined);
 			}

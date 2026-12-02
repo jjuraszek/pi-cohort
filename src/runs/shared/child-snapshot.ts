@@ -38,11 +38,13 @@ export function listCheckTargets(state: SubagentState): CheckTarget[] {
 	return [...targets.values()];
 }
 
-export function isInspectable(target: CheckTarget): boolean {
+type DirectTarget = CheckTarget & { mode: "foreground" | "background" };
+
+export function isInspectable(target: CheckTarget): target is DirectTarget {
 	return target.mode !== "nested" && target.backend === "native" && target.state === "running";
 }
 
-export function snapshotChild({ id, agent, mode, state, progress }: CheckTarget, checkedAt: number, idPrefix: string) {
+export function snapshotChild({ id, agent, mode, state, progress }: DirectTarget, checkedAt: number, idPrefix: string) {
 	return { id, idPrefix, agent, mode, state, task: progress && "task" in progress ? progress.task : undefined,
 		tool: progress?.currentTool, toolRunningMs: progress?.currentToolStartedAt === undefined ? undefined : checkedAt - progress.currentToolStartedAt,
 		idleMs: progress?.lastActivityAt === undefined ? undefined : checkedAt - progress.lastActivityAt,
