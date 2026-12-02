@@ -7,6 +7,7 @@ import { listCheckTargets, isInspectable, snapshotChild } from "../../src/runs/s
 import { appendRecentOutput } from "../../src/runs/shared/recent-output.ts";
 import { OpenToolCalls } from "../../src/runs/shared/open-tool-calls.ts";
 import type { SubagentState } from "../../src/shared/types.ts";
+import { formatChildObservations } from "../../src/shared/formatters.ts";
 
 const partial = (text: string) => ({ content: [{ type: "text", text }] });
 
@@ -58,6 +59,10 @@ it("reads the selected step and call from status and the tail even when its star
 	fs.unlinkSync(path.join(dir, "status.json"));
 	const missing = snapshotChild(target, 320, "abcdef");
 	for (const reason of [/status file could not be read/i, /event log could not be read/i, /assigned task was not recorded/i, /no update for the in-flight call/i]) assert.match(missing.notes.join(" "), reason);
-	assert.deepEqual(snapshotChild({ ...target, mode: "foreground", progress: undefined, log: undefined }, 320, "abcdef").notes, ["Progress has not been recorded yet."]);
+	const noProgress = snapshotChild({ ...target, mode: "foreground", progress: undefined, log: undefined }, 320, "abcdef");
+	assert.deepEqual(noProgress.notes, ["Progress has not been recorded yet."]);
+	const observations = formatChildObservations(noProgress, 320);
+	assert.match(observations, /The current tool was not recorded\./);
+	assert.doesNotMatch(observations, /No tool call was in flight/);
 	assert.deepEqual([child.agent, child.state, child.mode, child.tool, child.toolRunningMs, child.idleMs, child.output], ["worker", "running", "background", "bash", 220, 20, ["one", "two"]]);
 });

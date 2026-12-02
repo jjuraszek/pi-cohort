@@ -1963,6 +1963,8 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			} else if (toolSnapshot?.mutates) {
 				resetMutatingFailureState(mutatingFailureStates[flatIndex]!);
 			}
+		} else if (event.type === "message_end" && event.message?.role === "toolResult") {
+			appendRecentOutput(step, extractTextFromContent(event.message.content));
 		} else if (event.type === "message_end" && event.message?.role === "assistant") {
 			appendRecentOutput(step, stripAcceptanceReport(extractTextFromContent(event.message.content)));
 			step.turnCount = (step.turnCount ?? 0) + 1;

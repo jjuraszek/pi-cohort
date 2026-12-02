@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ASYNC_DIR, LEGACY_ASYNC_DIR, type AgentProgress, type AsyncStatus, type ChildBackend, type SubagentState } from "../../shared/types.ts";
 import { extractTextFromContent } from "../../shared/utils.ts";
+import { CHILD_PROGRESS_NOT_RECORDED } from "../../shared/formatters.ts";
 import { winningAsyncRunEntries } from "../background/async-resume.ts";
 import { retainedOutput } from "./open-tool-calls.ts";
 import { listStopTargets } from "../background/run-id-resolver.ts";
@@ -118,7 +119,7 @@ export function snapshotChild(target: DirectTarget, checkedAt: number, idPrefix:
 	const notes: string[] = [];
 	const step = log && readStep(target, notes);
 	const progress = step?.status === "running" ? step : target.progress;
-	if (!progress) notes.push("Progress has not been recorded yet.");
+	if (!progress) notes.push(CHILD_PROGRESS_NOT_RECORDED);
 	const output = log && progress?.currentTool && progress.currentToolCallId
 		? readToolOutput(log, progress.currentTool, progress.currentToolCallId, notes)
 		: progress && "inFlightOutput" in progress ? progress.inFlightOutput : undefined;

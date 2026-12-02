@@ -2,14 +2,20 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
 import { it, type TestContext } from "node:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/pi-args.ts";
 import { updateBackgroundStopInventory } from "../../src/runs/background/run-id-resolver.ts";
 import { ASYNC_DIR, RESULTS_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
 import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
+import { registerExecutionBackend } from "../../src/execution-backend/registry.ts";
+import { EXECUTION_BACKEND_PROTOCOL_VERSION } from "../../src/execution-backend/types.ts";
 import { createEventBus, createMockPi, events, makeAgent, makeMinimalCtx, makeParentSessionCtx } from "../support/helpers.ts";
 
 function setup(t: TestContext, cwd = process.cwd()) {
@@ -20,6 +26,8 @@ function setup(t: TestContext, cwd = process.cwd()) {
 		appendEntry, events: createEventBus(), sendMessage: t.mock.fn(), sendUserMessage: t.mock.fn(),
 	};
 	const session = makeParentSessionCtx(cwd, "test", "current");
+	const sessionId = crypto.randomUUID();
+	session.sessionManager.getSessionId = () => sessionId;
 	const state = {
 		baseCwd: session.cwd, currentSessionId: session.sessionManager.getSessionId(),
 		foregroundControls: new Map(), asyncJobs: new Map(), retainedNestedRoutes: new Map(),
@@ -29,13 +37,33 @@ function setup(t: TestContext, cwd = process.cwd()) {
 	const check = commands.get("child-check");
 	assert.ok(check, "register /child-check");
 	const notices: string[] = [];
-	const complete = t.mock.fn(async () => ({ content: [{ type: "text", text: "Progressing\nIt is checking the result." }], stopReason: "stop" }));
+	const complete = t.mock.fn(async () => reply());
+	const setStatus = t.mock.fn<(key: string, value: string | undefined) => void>();
 	const ctx = {
 		...session, hasUI: true,
-		ui: { notify: (message: string) => notices.push(message), setStatus() {} },
+		ui: { notify: (message: string) => notices.push(message), setStatus },
 		modelRegistry: { ...session.modelRegistry, complete },
 	};
-	return { state, ctx, pi, notices, complete, appendEntry, completions: (prefix: string) => check.getArgumentCompletions?.(prefix), check: (args = "") => check.handler(args, ctx as Parameters<typeof check.handler>[1]) };
+	return { state, ctx, pi, notices, complete, appendEntry, setStatus, completions: (prefix: string) => check.getArgumentCompletions?.(prefix), check: (args = "") => check.handler(args, ctx as Parameters<typeof check.handler>[1]) };
+}
+
+function deferred<T>() {
+	let resolve!: (value: T | PromiseLike<T>) => void;
+	const promise = new Promise<T>(done => { resolve = done; });
+	return { promise, resolve };
+}
+
+function reply(text = "Progressing\nIt is checking the result.") {
+	return { content: [{ type: "text", text }], stopReason: "stop" };
+}
+
+function writeRun(t: TestContext, prefix: string, sessionId: string, steps: unknown[]) {
+	fs.mkdirSync(ASYNC_DIR, { recursive: true });
+	const dir = fs.mkdtempSync(path.join(ASYNC_DIR, `${prefix}-`));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const id = path.basename(dir);
+	fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ runId: id, sessionId, state: "running", steps }));
+	return { dir, id };
 }
 
 it("bare /child-check notifies without calling the model or saving a card in an empty session", async (t) => {
@@ -47,20 +75,61 @@ it("bare /child-check notifies without calling the model or saving a card in an 
 	assert.equal(appendEntry.mock.callCount(), 0);
 });
 
-it("registers the transcript renderer for the saved child-check entry type", (t) => {
+function setupExtension(t: TestContext) {
 	const registerEntryRenderer = t.mock.fn();
-	const callbacks = new Map<string, () => void>();
+	const appendEntry = t.mock.fn();
+	const callbacks = new Map<string, (event?: unknown, ctx?: unknown) => void>();
+	const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 	const previous = process.env[SUBAGENT_CHILD_ENV];
 	delete process.env[SUBAGENT_CHILD_ENV];
 	try {
-		registerSubagentExtension({ registerEntryRenderer, events: createEventBus(), on: (name, fn) => callbacks.set(name, fn),
-			registerTool() {}, registerMessageRenderer() {}, registerCommand() {}, registerShortcut() {} } as unknown as ExtensionAPI);
-		const registered = registerEntryRenderer.mock.calls.find(({ arguments: [type] }) => type === "pi-cohort:child-check:v1");
-		assert.equal(typeof registered?.arguments[1], "function");
+		registerSubagentExtension({ registerEntryRenderer, appendEntry, events: createEventBus(), on: (name, fn) => callbacks.set(name, fn),
+			registerTool() {}, registerMessageRenderer() {}, registerCommand: (name, command) => commands.set(name, command), registerShortcut() {} } as unknown as ExtensionAPI);
 	} finally {
-		callbacks.get("session_shutdown")?.();
 		if (previous !== undefined) process.env[SUBAGENT_CHILD_ENV] = previous;
 	}
+	const shutdown = () => {
+		callbacks.get("session_shutdown")!();
+		callbacks.delete("session_shutdown");
+	};
+	t.after(() => { if (callbacks.has("session_shutdown")) shutdown(); });
+	return { registerEntryRenderer, appendEntry, commands, shutdown,
+		start: (ctx: ReturnType<typeof setup>["ctx"]) => callbacks.get("session_start")!({ type: "session_start" }, {
+			...ctx, hasUI: false, sessionManager: { ...ctx.sessionManager, getEntries: () => [] },
+		}) };
+}
+
+it("registers the transcript renderer for the saved child-check entry type", (t) => {
+	const { registerEntryRenderer } = setupExtension(t);
+	const registered = registerEntryRenderer.mock.calls.find(({ arguments: [type] }) => type === "pi-cohort:child-check:v1");
+	assert.equal(typeof registered?.arguments[1], "function");
+});
+
+for (const replacement of ["session", "extension"] as const) it(`drops a pending assessment when the ${replacement} is replaced`, async (t) => {
+	const extension = setupExtension(t);
+	const { state, ctx, notices, complete, setStatus } = setup(t);
+	const { ctx: nextSession } = setup(t);
+	writeRun(t, "pending-check", state.currentSessionId, [{ id: "live-child", agent: "worker", backend: "native", status: "running" }]);
+	extension.start(ctx);
+	const completion = deferred<ReturnType<typeof reply>>();
+	complete.mock.mockImplementation(() => completion.promise);
+	const pending = extension.commands.get("child-check")!.handler("live-child", ctx as unknown as ExtensionCommandContext);
+	assert.equal(complete.mock.callCount(), 1);
+	assert.deepEqual(setStatus.mock.calls.map(call => call.arguments), [["child-check", "Checking child activity..."]]);
+	let active = extension;
+	if (replacement === "session") {
+		extension.start(nextSession);
+	} else {
+		extension.shutdown();
+		active = setupExtension(t);
+		active.start(ctx);
+	}
+	completion.resolve(reply());
+	await pending;
+	assert.equal(extension.appendEntry.mock.callCount(), 0);
+	assert.equal(active.appendEntry.mock.callCount(), 0);
+	assert.deepEqual(notices, []);
+	assert.equal(setStatus.mock.callCount(), 1);
 });
 
 it("a child id selects one assessment or answers its question; invalid questions never call the model", async (t) => {
@@ -83,25 +152,24 @@ it("a child id selects one assessment or answers its question; invalid questions
 	assert.equal(answer.question, "Which  file?");
 	assert.deepEqual(answer.children.map((c) => [c.id, c.text, c.label]), [["abcd4567", "It is reading the file.", undefined]]);
 	assert.match(complete.mock.calls[1].arguments[1].messages[0].content, /Which  file\?/);
+	complete.mock.mockImplementation(async () => reply("It is reading the file."));
+	await check("abcd1234");
+	const [unlabeled] = appendEntry.mock.calls.at(-1)!.arguments[1].children;
+	assert.equal(unlabeled.label, "Evidence insufficient");
+	assert.equal(unlabeled.text, "It is reading the file.");
+	assert.ok(unlabeled.notes.includes("The model reply named no assessment label."));
 });
 
 it("completion and id resolution use fresh status from this session, even before a reopened session tracks its jobs", async (t) => {
 	const { state, check, complete, completions, notices } = setup(t);
-	const writeRun = (id: string, sessionId: string, steps: unknown[]) => {
-		const dir = path.join(ASYNC_DIR, id);
-		fs.mkdirSync(dir, { recursive: true });
-		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-		fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ runId: id, sessionId, state: "running", steps }));
-		return dir;
-	};
 	const child = { agent: "writer", label: "docs", backend: "native", status: "running" };
-	const dir = writeRun("session-run", state.currentSessionId, [{ ...child, id: "aaaa12-live" }, { ...child, id: "aaaa12-ended", status: "complete" }]);
-	writeRun("foreign-run", "another-session", [{ ...child, id: "for000-child" }]);
+	const { dir, id: runId } = writeRun(t, "session-run", state.currentSessionId, [{ ...child, id: "aaaa12-live" }, { ...child, id: "aaaa12-ended", status: "complete" }]);
+	writeRun(t, "foreign-run", "another-session", [{ ...child, id: "for000-child" }]);
 	assert.deepEqual(completions("aa"), [{ value: "aaaa12-l", label: "aaaa12-l writer - docs" }]);
-	state.asyncJobs.set("session-run", { asyncId: "session-run", asyncDir: dir, status: "running" });
-	updateBackgroundStopInventory(dir, { runId: "session-run", state: "running", steps: [{ ...child, id: "aaaa12-ended" }] } as AsyncStatus, 0);
+	state.asyncJobs.set(runId, { asyncId: runId, asyncDir: dir, status: "running" });
+	updateBackgroundStopInventory(dir, { runId, state: "running", steps: [{ ...child, id: "aaaa12-ended" }] } as AsyncStatus, 0);
 	assert.deepEqual(completions(""), [{ value: "aaaa12-l", label: "aaaa12-l writer - docs" }]);
-	for (const id of ["session-run", "for000", "unknown"]) {
+	for (const id of [runId, "for000", "unknown"]) {
 		await check(id);
 		assert.match(notices.at(-1)!, /no child of this session matches.*\naaaa12-l writer/i);
 	}
@@ -111,6 +179,147 @@ it("completion and id resolution use fresh status from this session, even before
 	await check("aaaa12-l");
 	assert.equal(complete.mock.callCount(), 1);
 });
+
+for (const mode of ["foreground", "background"] as const) for (const available of [false, true]) {
+	const backend = available ? "external" : "native";
+	it(`checks a ${mode} child before and after selection of ${backend}`, { skip: available && process.platform === "win32" }, async (t) => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "check-routing-"));
+		t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+		const { ctx, state, pi, check, complete, appendEntry, notices } = setup(t, root);
+		const mock = createMockPi();
+		mock.install();
+		t.after(() => mock.uninstall());
+		mock.onCall({ output: "Finished" });
+		const detection = { available, version: "fixture", capabilities: [] };
+		const name = "child-check-routing";
+		const task = "Check routing";
+		const assertPending = async (id: string) => {
+			await check(id);
+			assert.match(notices.at(-1)!, /still being routed.*try again/i);
+			assert.equal(complete.mock.callCount(), 0);
+			assert.equal(appendEntry.mock.callCount(), 0);
+		};
+		const assertSelected = (id: string) => {
+			if (available) {
+				assert.match(notices.at(-1)!, /external backend.*not supported/i);
+				assert.equal(complete.mock.callCount(), 0);
+				assert.equal(appendEntry.mock.callCount(), 0);
+			} else {
+				assert.equal(complete.mock.callCount(), 1);
+				assert.equal(appendEntry.mock.callCount(), 1);
+				const [child] = appendEntry.mock.calls[0].arguments[1].children;
+				assert.deepEqual([child.id, child.mode, child.state, child.label], [id, mode, "running", "Progressing"]);
+			}
+		};
+
+		if (mode === "foreground") {
+			const detecting = deferred<void>();
+			const selected = deferred<typeof detection>();
+			t.after(registerExecutionBackend({ name, protocolVersion: EXECUTION_BACKEND_PROTOCOL_VERSION,
+				detect() { detecting.resolve(); return selected.promise; },
+				async launch() { throw new Error("Fixture does not launch external owners"); },
+				async reattach() { throw new Error("Unexpected reattach"); }, async close() {},
+			}));
+			ctx.sessionManager.getSessionFile = () => path.join(root, "parent.jsonl");
+			const executor = createSubagentExecutor({ captureRuntime: mock.captureRuntime, state: state as SubagentState,
+				pi: { events: pi.events, getSessionName: () => undefined }, resolveConfig: () => ({ executionBackend: "auto", control: { enabled: false } }),
+				tempArtifactsDir: root, getSubagentSessionRoot: () => root, expandTilde: value => value,
+				discoverAgents: () => ({ agents: [makeAgent("scout", { completionGuard: false })] }),
+			});
+			const run = executor.execute("check-routing", { agent: "scout", task, async: false }, AbortSignal.timeout(10_000), undefined,
+				{ ...makeMinimalCtx(root), sessionManager: ctx.sessionManager });
+			const checkedBeforeLaunch = deferred<void>();
+			const write = fs.writeFileSync;
+			let id: string;
+			// The input artifact is written after selection and before owner or attempt creation.
+			const writer = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
+				if (String(args[0]).endsWith("_input.md")) checkedBeforeLaunch.resolve(check(id));
+				return write(...args);
+			});
+			syncBuiltinESMExports();
+			try {
+				await Promise.race([detecting.promise, run.then(() => assert.fail("Run finished before detection"))]);
+				const [[childId, child]] = [...state.foregroundControls.values()][0].children;
+				id = childId;
+				assert.equal(child.backend, "undecided");
+				await assertPending(id);
+				selected.resolve(detection);
+				await Promise.race([checkedBeforeLaunch.promise, run.then(() => assert.fail("Run finished before the pre-launch check"))]);
+				assertSelected(id);
+			} finally {
+				writer.mock.restore();
+				syncBuiltinESMExports();
+				selected.resolve(detection);
+				await run;
+			}
+		} else {
+			const { dir, id: runId } = writeRun(t, "check-routing", state.currentSessionId, []);
+			const config = path.join(root, "run.json");
+			fs.writeFileSync(config, JSON.stringify({ id: runId, asyncDir: dir, sessionId: state.currentSessionId, cwd: root,
+				resultPath: path.join(root, "result.json"), artifactsDir: root, placeholder: "{previous}", runtime: mock.runtime,
+				steps: [{ agent: "scout", task, completionGuard: false }],
+			}));
+			const preload = path.join(root, "routing.mjs");
+			fs.writeFileSync(preload, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
+import { registerExecutionBackend } from ${JSON.stringify(import.meta.resolve("../../src/execution-backend/registry.ts"))};
+registerExecutionBackend({ name: ${JSON.stringify(name)}, protocolVersion: ${EXECUTION_BACKEND_PROTOCOL_VERSION},
+  async detect() {
+    fs.writeFileSync("detecting", "");
+    while (!fs.existsSync("select")) await delay(10);
+    return ${JSON.stringify(detection)};
+  },
+  async launch() { throw new Error("Fixture does not launch external owners"); },
+  async reattach() { throw new Error("Unexpected reattach"); }, async close() {},
+});
+const write = fs.writeFileSync;
+fs.writeFileSync = (file, ...args) => {
+  if (String(file).endsWith("_input.md")) {
+    write("selected", "");
+    const deadline = Date.now() + 10_000;
+    const gate = new Int32Array(new SharedArrayBuffer(4));
+    while (!fs.existsSync("launch")) {
+      if (Date.now() >= deadline) throw new Error("Launch was not released");
+      Atomics.wait(gate, 0, 0, 10);
+    }
+  }
+  return write(file, ...args);
+};
+syncBuiltinESMExports();
+`);
+			const runner = spawn(process.execPath, ["--import", preload, fileURLToPath(new URL("../../src/runs/background/subagent-runner.ts", import.meta.url)), config],
+				{ cwd: root, stdio: ["ignore", "ignore", "pipe"] });
+			let stderr = "";
+			runner.stderr.on("data", chunk => { stderr += chunk; });
+			const exited = once(runner, "exit");
+			const waitFor = async (marker: string) => {
+				const deadline = Date.now() + 10_000;
+				while (!fs.existsSync(path.join(root, marker))) {
+					assert.ok(runner.exitCode === null && Date.now() < deadline, `Runner did not reach ${marker}: ${stderr}`);
+					await new Promise(resolve => setTimeout(resolve, 10));
+				}
+			};
+			try {
+				await waitFor("detecting");
+				const { steps }: AsyncStatus = JSON.parse(fs.readFileSync(path.join(dir, "status.json"), "utf8"));
+				const [step] = steps!;
+				assert.equal(step.backend, "undecided");
+				await assertPending(step.id!);
+				fs.writeFileSync(path.join(root, "select"), "");
+				await waitFor("selected");
+				await check(step.id!);
+				assertSelected(step.id!);
+				fs.writeFileSync(path.join(root, "launch"), "");
+				const [code] = await exited;
+				assert.equal(code, 0, stderr);
+			} finally {
+				if (runner.exitCode === null && runner.signalCode === null) runner.kill("SIGKILL");
+				await exited;
+			}
+		}
+	});
+}
 
 it("checking live children leaves their results untouched, even when one assessment fails", async (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "live-check-"));
@@ -183,7 +392,10 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 	const updates = Array.from({ length: 20 }, (_, i) => ({ type: "tool_execution_update", toolCallId: "A", toolName: "bash", partialResult: { content: [{ type: "text", text: `Progress: ${i + 1}` }] } }));
 	mock.onCall({ steps: [
 		{ jsonl: [{ ...events.toolStart("bash"), toolCallId: "A" }, ...updates] },
-		{ delay: 2000, jsonl: [{ ...events.toolEnd("bash"), toolCallId: "A" }, events.toolResult("bash", "Earlier result line\n".repeat(10) + "Progress: 20")] },
+		{ delay: 2000, jsonl: [{ ...events.toolEnd("bash"), toolCallId: "A" }, { type: "message_end", message: {
+			role: "toolResult", toolCallId: "A", toolName: "bash", isError: false, timestamp: Date.now(),
+			content: [{ type: "text", text: "Earlier result line\n".repeat(10) + "Completed: 20" }],
+		} }] },
 		{ delay: 750, jsonl: [events.assistantMessage("Finished")] },
 	] });
 	const executor = createSubagentExecutor({ captureRuntime: mock.captureRuntime, state: state as SubagentState,
@@ -199,7 +411,7 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 		const progress = update.details?.progress?.[0];
 		if (progress?.inFlightOutput) published++;
 		if (!midRun && progress?.inFlightOutput?.lines.includes("Progress: 20")) midRun = check();
-		if (!between && progress?.recentOutput.includes("Progress: 20")) between = check();
+		if (!between && progress?.recentOutput.includes("Completed: 20")) between = check();
 	}, { ...makeMinimalCtx(root), sessionManager: ctx.sessionManager });
 	if (mode === "foreground") {
 		await Promise.all([midRun, between]);
@@ -215,7 +427,7 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 			const status: AsyncStatus = JSON.parse(fs.readFileSync(path.join(dir, "status.json"), "utf8"));
 			const step = status.steps![0];
 			if (!midRun && step.currentTool && fs.readFileSync(path.join(dir, "events.jsonl"), "utf8").includes("Progress: 20")) await (midRun = check());
-			if (!between && step.recentOutput?.includes("Progress: 20")) await (between = check());
+			if (!between && step.recentOutput?.includes("Completed: 20")) await (between = check());
 			await new Promise(resolve => setTimeout(resolve, 20));
 		}
 		assert.equal(JSON.parse(fs.readFileSync(end, "utf8")).results[0].output, "Finished");
@@ -225,9 +437,10 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 		const child = appendEntry.mock.calls[i].arguments[1].children[0];
 		assert.equal(child.mode, mode);
 		assert.match(child.task, /Print progress/);
-		assert.deepEqual(active ? child.output : child.recentOutput.slice(-1), ["Progress: 20"]);
+		const line = active ? "Progress: 20" : "Completed: 20";
+		assert.deepEqual((active ? child.output : child.recentOutput).filter((value: string) => value === line), [line]);
 		const prompt = complete.mock.calls[i].arguments[1].messages[0].content;
-		for (const fact of [child.id, child.agent, child.task, "Progress: 20", ...child.recentTools]) assert.ok(prompt.includes(fact), fact);
+		for (const fact of [child.id, child.agent, child.task, line, ...child.recentTools]) assert.ok(prompt.includes(fact), fact);
 		assert.match(prompt, active ? /Its bash call had run for/ : /No tool call was in flight/);
 		assert.equal(/earlier recent activity was cut/i.test(prompt), !active);
 		assert.equal(/earlier recent activity was cut/i.test(child.notes.join(" ")), !active);
@@ -253,6 +466,27 @@ it("saves an error at the assessment deadline without waiting for a stalled prov
 	const data = appendEntry.mock.calls[0].arguments[1];
 	assert.equal(data.question, "Is it reading?");
 	assert.match(data.children[0].error, /60 seconds/);
+});
+
+it("keeps the check status visible until both overlapping checks finish", async (t) => {
+	const { state, check, complete, appendEntry, setStatus } = setup(t);
+	state.foregroundControls.set("group", { runId: "group", mode: "single", children: new Map([["live-child", { agent: "worker", backend: "native", state: "running" }]]) });
+	const first = deferred<ReturnType<typeof reply>>();
+	const second = deferred<ReturnType<typeof reply>>();
+	complete.mock.mockImplementationOnce(() => first.promise, 0);
+	complete.mock.mockImplementationOnce(() => second.promise, 1);
+	const earlier = check("live-child First question?");
+	const later = check("live-child Second question?");
+	const statuses = () => setStatus.mock.calls.map(call => call.arguments);
+	assert.equal(complete.mock.callCount(), 2);
+	assert.deepEqual(statuses().at(-1), ["child-check", "Checking child activity..."]);
+	second.resolve(reply("Second answer."));
+	await later;
+	assert.deepEqual(statuses().at(-1), ["child-check", "Checking child activity..."]);
+	first.resolve(reply("First answer."));
+	await earlier;
+	assert.deepEqual(statuses().filter(([, value]) => value === undefined), [["child-check", undefined]]);
+	assert.deepEqual(appendEntry.mock.calls.map(call => call.arguments[1].children[0].text), ["Second answer.", "First answer."]);
 });
 
 it("reports end states after the model returns, including removed foreground controls", async (t) => {
@@ -307,10 +541,8 @@ for (const mode of ["foreground", "background", "both"]) {
 			...(mode !== "foreground" ? [["bbbb00-child", "writer", "background", "Progressing", "It is checking the result."]] : []),
 		]);
 		if (mode === "both") {
-			for (const [id, notice] of [["nested-child", /nested children are not supported/i], ["external-child", /external backend.*not supported/i], ["undecided-child", /still being routed.*try again/i]] as const) {
-				await check(id);
-				assert.match(notices.at(-1)!, notice);
-			}
+			await check("nested-child");
+			assert.match(notices.at(-1)!, /nested children are not supported/i);
 			assert.equal(appendEntry.mock.callCount(), 1);
 		}
 		assert.equal(complete.mock.callCount(), data.children.length);

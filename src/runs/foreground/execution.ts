@@ -501,6 +501,8 @@ async function runSingleAttempt(
 						cleanTerminalAssistantStopReceived ||= !evt.message.errorMessage;
 						if (!options.structuredOutput) startFinalDrain();
 					}
+				} else if (evt.message.role === "toolResult") {
+					appendRecentOutput(progress, extractTextFromContent(evt.message.content));
 				}
 				updateActivityState(now);
 				fireUpdate();

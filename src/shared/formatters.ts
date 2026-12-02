@@ -53,12 +53,17 @@ export function formatDuration(ms: number): string {
 	return `${Math.floor(ms / 60000)}m${Math.floor((ms % 60000) / 1000)}s`;
 }
 
+export const CHILD_PROGRESS_NOT_RECORDED = "Progress has not been recorded yet.";
+
 export function formatChildObservations(child: ChildCheckEntry["children"][number], checkedAt: number): string {
 	const time = new Date(checkedAt);
 	const mode = child.mode === "foreground" ? "Foreground" : "Background";
+	const tool = child.tool
+		? child.toolRunningMs === undefined ? `Its ${child.tool} call had no recorded start time.` : `Its ${child.tool} call had run for ${formatDuration(child.toolRunningMs)}.`
+		: child.notes.includes(CHILD_PROGRESS_NOT_RECORDED) ? "The current tool was not recorded." : "No tool call was in flight.";
 	return [
 		`Checked on ${time.toLocaleDateString()} at ${time.toLocaleTimeString()}. ${mode} child, ${child.state} at that time.`,
-		!child.tool ? "No tool call was in flight." : child.toolRunningMs === undefined ? `Its ${child.tool} call had no recorded start time.` : `Its ${child.tool} call had run for ${formatDuration(child.toolRunningMs)}.`,
+		tool,
 		child.idleMs === undefined ? "The time of the last activity is not recorded." : `Last activity was ${formatDuration(child.idleMs)} before the check.`,
 		...child.notes,
 	].join(" ");

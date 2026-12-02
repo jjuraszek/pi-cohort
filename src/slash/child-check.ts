@@ -44,6 +44,7 @@ async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotCh
 }
 
 export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, generation: () => number): void {
+	let outstanding: { session: string | null; generation: number; count: number } | undefined;
 	pi.registerCommand("child-check", {
 		description: "Check what running children are doing: /child-check [id [question]]",
 		getArgumentCompletions: (prefix) => {
@@ -85,15 +86,22 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			}
 			if (!eligible.length) { ctx.ui.notify("No inspectable child is running.", "info"); return; }
 			const checkedAt = Date.now();
-			ctx.ui.setStatus("child-check", "Checking child activity...");
+			if (!outstanding || outstanding.session !== session || outstanding.generation !== started) {
+				outstanding = { session, generation: started, count: 0 };
+			}
+			const checks = outstanding;
 			try {
+				if (checks.count++ === 0) ctx.ui.setStatus("child-check", "Checking child activity...");
 				const children = await Promise.all(eligible.map((child) => assess(ctx,
 					snapshotChild(child, checkedAt, uniqueStopPrefix(child.id, targets)), checkedAt, question)));
 				if (!live()) return;
 				children.forEach((child, index) => noteChildEnd(eligible[index], child.notes));
 				pi.appendEntry<ChildCheckEntry>(CHILD_CHECK_ENTRY, { checkedAt, children, ...(question ? { question } : {}) });
 			} finally {
-				if (live()) ctx.ui.setStatus("child-check", undefined);
+				if (--checks.count === 0 && outstanding === checks) {
+					outstanding = undefined;
+					if (live()) ctx.ui.setStatus("child-check", undefined);
+				}
 			}
 		},
 	});
