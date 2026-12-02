@@ -3,7 +3,7 @@ import { formatChildObservations, stripTerminalControls } from "../shared/format
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import { CHILD_CHECK_ENTRY, type ChildCheckEntry, type SubagentState } from "../shared/types.ts";
 import { uniqueStopPrefix } from "../runs/background/run-id-resolver.ts";
-import { isInspectable, listCheckTargets, noteChildEnd, snapshotChild } from "../runs/shared/child-snapshot.ts";
+import { isInspectable, listCheckTargets, noteChildEnd, snapshotBackgroundChild, snapshotForegroundChild, type ChildSnapshot } from "../runs/shared/child-snapshot.ts";
 
 const labels = ["Progressing", "Stuck", "Repeating", "Evidence insufficient"] as const;
 
@@ -17,7 +17,7 @@ function isFenceDelimiter(line: string): boolean {
 	return text.startsWith("```") || text.startsWith("~~~");
 }
 
-async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotChild>, checkedAt: number, question?: string): Promise<ChildCheckEntry["children"][number]> {
+async function assess(ctx: ExtensionContext, child: ChildSnapshot, checkedAt: number, question?: string): Promise<ChildCheckEntry["children"][number]> {
 	if (!ctx.model) return { ...child, error: "No model is selected." };
 	const content = [
 		`Child: ${child.agent} ${child.id}`, `Task: ${child.task ?? "not recorded"}`,
@@ -104,8 +104,13 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			const checks = outstanding;
 			try {
 				if (checks.count++ === 0) ctx.ui.setStatus("child-check", "Checking child activity...");
-				const children = await Promise.all(eligible.map((child) => assess(ctx,
-					snapshotChild(child, checkedAt, uniqueStopPrefix(child.id, targets)), checkedAt, question)));
+				const children = await Promise.all(eligible.map((child) => {
+					const idPrefix = uniqueStopPrefix(child.id, targets);
+					const snapshot = child.mode === "foreground"
+						? snapshotForegroundChild(child, checkedAt, idPrefix)
+						: snapshotBackgroundChild(child, checkedAt, idPrefix);
+					return assess(ctx, snapshot, checkedAt, question);
+				}));
 				if (!live()) return;
 				children.forEach((child, index) => noteChildEnd(eligible[index], child.notes));
 				pi.appendEntry<ChildCheckEntry>(CHILD_CHECK_ENTRY, { checkedAt, children, ...(question ? { question } : {}) });

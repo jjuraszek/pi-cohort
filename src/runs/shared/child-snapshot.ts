@@ -18,6 +18,22 @@ export interface CheckTarget {
 	progress?: AgentProgress | NonNullable<AsyncStatus["steps"]>[number];
 }
 
+export interface ChildSnapshot {
+	id: string;
+	idPrefix: string;
+	agent: string;
+	mode: "foreground" | "background";
+	state: string;
+	task: string | undefined;
+	tool: string | undefined;
+	toolRunningMs: number | undefined;
+	idleMs: number | undefined;
+	recentTools: string[];
+	recentOutput: string[];
+	output: string[];
+	notes: string[];
+}
+
 function readStatus(dir: string): AsyncStatus | undefined {
 	try { return JSON.parse(fs.readFileSync(path.join(dir, "status.json"), "utf8")); } catch { return undefined; }
 }
@@ -54,7 +70,9 @@ export function listCheckTargets(state: SubagentState): CheckTarget[] {
 	return [...targets.values()];
 }
 
-type DirectTarget = CheckTarget & { mode: "foreground" | "background" };
+type ForegroundTarget = CheckTarget & { mode: "foreground" };
+type BackgroundTarget = CheckTarget & { mode: "background" };
+type DirectTarget = ForegroundTarget | BackgroundTarget;
 
 export function isInspectable(target: CheckTarget): target is DirectTarget {
 	return target.mode !== "nested" && target.backend === "native" && target.state === "running";
@@ -117,24 +135,36 @@ export function noteChildEnd(target: DirectTarget, notes: string[]): void {
 	else notes.push(`The child ended during the check. ${state ? `Its end state was ${state}` : "Its end state is unknown"}. The assessment describes the earlier snapshot.`);
 }
 
-export function snapshotChild(target: DirectTarget, checkedAt: number, idPrefix: string) {
-	const { id, agent, mode, state, log, progress } = target;
+function buildSnapshot(target: DirectTarget, checkedAt: number, idPrefix: string, output: AgentProgress["inFlightOutput"], notes: string[] = []): ChildSnapshot {
+	const { id, agent, mode, state, progress } = target;
+	if (!progress) notes.unshift(CHILD_PROGRESS_NOT_RECORDED);
+	if (progress?.recentHistoryCut) notes.push("Earlier recent activity was cut.");
+	if (output?.cut) notes.push("Earlier output was cut.");
+	if (output?.partial) notes.push("This is the tool's latest partial result and may not be everything the call has printed.");
+	return { id, idPrefix, agent, mode, state, task: progress?.task,
+		tool: progress?.currentTool, toolRunningMs: progress?.currentToolStartedAt === undefined ? undefined : checkedAt - progress.currentToolStartedAt,
+		idleMs: progress?.lastActivityAt === undefined ? undefined : checkedAt - progress.lastActivityAt,
+		recentTools: progress?.recentTools?.map(({ tool, args }) => `${tool} ${args}`) ?? [], recentOutput: [...progress?.recentOutput ?? []],
+		output: output?.lines ?? [], notes };
+}
+
+export function snapshotForegroundChild(target: ForegroundTarget, checkedAt: number, idPrefix: string): ChildSnapshot {
+	const { progress } = target;
+	return buildSnapshot(target, checkedAt, idPrefix, progress && "inFlightOutput" in progress ? progress.inFlightOutput : undefined);
+}
+
+export function snapshotBackgroundChild(target: BackgroundTarget, checkedAt: number, idPrefix: string): ChildSnapshot {
+	const { log, progress } = target;
 	const notes: string[] = [];
-	if (!progress) notes.push(CHILD_PROGRESS_NOT_RECORDED);
 	const output = log && progress?.currentTool && progress.currentToolCallId
 		? readToolOutput(log, progress.currentTool, progress.currentToolCallId, notes)
-		: progress && "inFlightOutput" in progress ? progress.inFlightOutput : undefined;
+		: undefined;
 	if (log && progress?.currentTool && !progress.currentToolCallId) notes.push("The in-flight call's id was not recorded, so its output is unknown.");
 	if (log && progress?.task !== undefined && !(progress.currentTool && progress.currentToolCallId)) {
 		try { fs.accessSync(path.join(log.dir, "events.jsonl"), fs.constants.R_OK); }
 		catch { notes.push("The event log could not be read."); }
 	}
-	if (progress?.recentHistoryCut) notes.push("Earlier recent activity was cut.");
-	if (output?.cut) notes.push("Earlier output was cut.");
-	if (output?.partial) notes.push("This is the tool's latest partial result and may not be everything the call has printed.");
-	return { id, idPrefix, agent, mode, state, task: progress?.task ?? (log ? readTask(log, notes) : undefined),
-		tool: progress?.currentTool, toolRunningMs: progress?.currentToolStartedAt === undefined ? undefined : checkedAt - progress.currentToolStartedAt,
-		idleMs: progress?.lastActivityAt === undefined ? undefined : checkedAt - progress.lastActivityAt,
-		recentTools: progress?.recentTools?.map(({ tool, args }) => `${tool} ${args}`) ?? [], recentOutput: [...progress?.recentOutput ?? []],
-		output: output?.lines ?? [], notes };
+	const snapshot = buildSnapshot(target, checkedAt, idPrefix, output, notes);
+	if (log) snapshot.task ??= readTask(log, notes);
+	return snapshot;
 }

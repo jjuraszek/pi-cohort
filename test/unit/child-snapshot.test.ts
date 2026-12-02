@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
-import { listCheckTargets, isInspectable, noteChildEnd, snapshotChild } from "../../src/runs/shared/child-snapshot.ts";
+import { listCheckTargets, isInspectable, noteChildEnd, snapshotBackgroundChild, snapshotForegroundChild } from "../../src/runs/shared/child-snapshot.ts";
 import { appendRecentOutput } from "../../src/runs/shared/recent-output.ts";
 import { OpenToolCalls } from "../../src/runs/shared/open-tool-calls.ts";
 import type { SubagentState } from "../../src/shared/types.ts";
@@ -22,7 +22,7 @@ it("selects one open call's timing and latest output even when another call star
 		assert.equal(calls.end("B")?.name, "read");
 		const call = calls.selected()!;
 		assert.deepEqual([call.id, call.name, call.startedAt], ["A", name, 100]);
-		const child = snapshotChild({ id: "abcdefg", agent: "worker", mode: "foreground", state: "running",
+		const child = snapshotForegroundChild({ id: "abcdefg", agent: "worker", mode: "foreground", state: "running",
 			progress: { id: "abcdefg", index: 0, agent: "worker", status: "running", task: "Test", recentTools: [], recentOutput: [], toolCount: 2, tokens: 0, durationMs: 220,
 				currentTool: call.name, currentToolStartedAt: call.startedAt, lastActivityAt: 300, inFlightOutput: call.output } }, 320, "abcdef");
 		assert.deepEqual([child.tool, child.toolRunningMs, child.idleMs, child.output], [name, 220, 20, ["x".repeat(8000)]]);
@@ -47,14 +47,14 @@ it("reports cuts to in-flight bash output in both modes", async (t) => {
 			const calls = new OpenToolCalls();
 			calls.start("A", "bash", {}, 100);
 			calls.update("A", result);
-			const foreground = snapshotChild({ ...child, mode: "foreground", progress: {
+			const foreground = snapshotForegroundChild({ ...child, mode: "foreground", progress: {
 				...step, index: 0, recentTools: [], recentOutput: [], toolCount: 1, tokens: 0, durationMs: 200,
 				inFlightOutput: calls.selected()?.output,
 			} }, 300, "abcdef");
 			fs.writeFileSync(path.join(dir, "events.jsonl"), JSON.stringify({
 				type: "tool_execution_update", subagentStepIndex: 0, toolCallId: "A", partialResult: result,
 			}) + "\n");
-			const background = snapshotChild({ ...child, mode: "background", progress: step, log: { dir, index: 0, sessionId: "parent" } }, 300, "abcdef");
+			const background = snapshotBackgroundChild({ ...child, mode: "background", progress: step, log: { dir, index: 0, sessionId: "parent" } }, 300, "abcdef");
 			const expected = { output, notes: ["Earlier output was cut."] };
 			assert.deepEqual(Object.fromEntries([foreground, background].map(({ mode, output, notes }) => [mode, { output, notes }])), {
 				foreground: expected, background: expected,
@@ -92,14 +92,15 @@ it("reads the selected step and call from status and the tail even when its star
 	const taskEvent = (index: number, text: string) => ({ type: "message_end", subagentStepIndex: index, message: { role: "user", ...partial(text) } });
 	fs.writeFileSync(path.join(dir, "events.jsonl"), [taskEvent(0, "Other task"), taskEvent(1, "First assigned task"), taskEvent(1, "Later message"), { type: "tool_execution_start", subagentStepIndex: 1, toolCallId: "A" }, { text: "x".repeat(600000) }, update(1, "A", "earlier"), update(1, "A", "one\ntwo"), update(1, "ended", "wrong call"), update(0, "A", "wrong step")].map(e => JSON.stringify(e)).join("\n") + "\n");
 	const [target] = listCheckTargets(state).filter(isInspectable);
-	const child = snapshotChild(target, 320, "abcdef");
+	assert(target.mode === "background");
+	const child = snapshotBackgroundChild(target, 320, "abcdef");
 	assert.equal(child.task, "First assigned task");
 	fs.unlinkSync(path.join(dir, "events.jsonl"));
 	fs.unlinkSync(path.join(dir, "status.json"));
-	const missing = snapshotChild(target, 320, "abcdef");
+	const missing = snapshotBackgroundChild(target, 320, "abcdef");
 	noteChildEnd(target, missing.notes);
 	for (const reason of [/status file could not be read/i, /event log could not be read/i, /assigned task was not recorded/i, /no update for the in-flight call/i]) assert.match(missing.notes.join(" "), reason);
-	const noProgress = snapshotChild({ ...target, mode: "foreground", progress: undefined, log: undefined }, 320, "abcdef");
+	const noProgress = snapshotForegroundChild({ ...target, mode: "foreground", progress: undefined, log: undefined }, 320, "abcdef");
 	assert.deepEqual(noProgress.notes, ["Progress has not been recorded yet."]);
 	const observations = formatChildObservations(noProgress, 320);
 	assert.match(observations, /The current tool was not recorded\./);
@@ -117,7 +118,8 @@ it("snapshots the same background step that qualified as running and native", (t
 	}));
 	writeStep({ backend: "native", task: "Native task" });
 	const [target] = listCheckTargets(state).filter(isInspectable);
+	assert(target.mode === "background");
 	writeStep({ backend: "external", task: "External task", currentTool: "read", currentToolStartedAt: 300 });
-	const child = snapshotChild(target, 320, "abcdef");
+	const child = snapshotBackgroundChild(target, 320, "abcdef");
 	assert.deepEqual([child.task, child.tool, child.toolRunningMs], ["Native task", "bash", 220]);
 });
