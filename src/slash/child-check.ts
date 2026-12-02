@@ -45,7 +45,7 @@ async function assess(ctx: ExtensionContext, child: ChildSnapshot, checkedAt: nu
 		const [first, ...rest] = lines.split("\n");
 		const label = labels.find((value) => value.toLowerCase() === first.trim().toLowerCase());
 		const text = label ? rest.join("\n").trim() : lines;
-		if (!text) throw new Error("The model returned a label without an explanation.");
+		if (label && !stripTerminalControls(text).trim()) throw new Error("The model returned a label without an explanation.");
 		if (!label) child.notes.push("The model reply named no assessment label.");
 		return { ...child, label: label ?? "Evidence insufficient", text };
 	} catch (error) {
