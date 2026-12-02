@@ -3,9 +3,9 @@
 base: fe68005b2ae971ee51909b4fbeb91e4edfafcebb
 verification: env -u PI_CODING_AGENT_DIR npm run test:all
 checks: commands
-iterations: 8
+iterations: 9
 allowance: 10
-returned: 11 | home | ca4cca158eb55c1d3e36c2c3b22f8d13d3a92453
+returned: 12 | home | 9b85952b654eacdd96223593844977c4e2ee8979
 
 | row | status | attempts | evidence |
 |---|---|---|---|
@@ -20,7 +20,7 @@ returned: 11 | home | ca4cca158eb55c1d3e36c2c3b22f8d13d3a92453
 | 9 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 6 passed; completion and id resolution used fresh session-owned steps, not cached state |
 | 10 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 5 passed; nested, external and routing-pending ids got distinct notices without model calls |
 | 11 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 12 passed; model absence, provider failure and timeout produced per-child errors; both live children returned their expected results |
-| 12 | open | 0 | |
+| 12 | done | 1 | timeout -k 30 10 python3 -c 'assert all(token in open(doc).read() for doc in ("README.md", "doc/commands.md") for token in ("`/child-check`", "`/child-check 3f9a1c`", "`/child-check 3f9a1c Is it still testing?`", "`/child-interrupt 3f9a1c`"))'; both guides show all three check modes and the stop command; 51 slash-command and async tracker tests passed |
 
 ## Decisions
 row 0 done | seeded 1 rows, closed 0 on baseline | row 8
@@ -35,3 +35,4 @@ row 5 done | The card shows the selected tool call's timing and output under Obs
 row 6 done | Foreground and background checks give the model the assigned task, recent activity and the same observations the card shows, even between tool calls. | Use formatChildObservations to show new snapshot notes in both the card and the model input.
 row 7 done | Child checks now report missing evidence, distinguish clipped history from clipped tool output, and say when a child ended while the model was answering. | Use appendRecentOutput in both runners to keep the same history limits and record when either limit drops lines.
 row 11 done | Child checks use the session model and save errors per child, even when a provider ignores the deadline, without losing other assessments or changing either child's result. | Use the parallel fixture in child-check.test.ts to exercise mixed assessment outcomes while both children run.
+row 12 done | Both guides now show how to check every running child, inspect one by id, ask about its activity, or stop it with the renamed /child-interrupt command. | Use the examples in doc/commands.md as the reference for check modes, notices and output limits.

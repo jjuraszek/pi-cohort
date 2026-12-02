@@ -570,8 +570,8 @@ export function registerSlashCommands(
 				return [{ value, label: `${value} ${target.name}${target.label ? ` - ${target.label}` : ""}` }];
 			}).filter(({ value }) => value.startsWith(prefix));
 	};
-	pi.registerCommand("interrupt-child", {
-		description: "Stop a child and its subtree: /interrupt-child <id>",
+	pi.registerCommand("child-interrupt", {
+		description: "Stop a child and its subtree: /child-interrupt <id>",
 		getArgumentCompletions: stopCompletions,
 		handler: async (args, ctx) => {
 			const [id, ...extra] = args.trim().split(/\s+/);
@@ -579,7 +579,7 @@ export function registerSlashCommands(
 				const targets = listStopTargets({ state });
 				const running = listStopTargets({ state, sessionOnly: true }).filter((target) => target.state === "running");
 				const rows = running.map((target) => `${uniqueStopPrefix(target.id, targets)} ${target.name}`).join("\n");
-				ctx.ui.notify(`Usage: /interrupt-child <id>\n${rows || "No subagent is running."}`, "error");
+				ctx.ui.notify(`Usage: /child-interrupt <id>\n${rows || "No subagent is running."}`, "error");
 				return;
 			}
 			try {

@@ -864,8 +864,8 @@ Gather context
 });
 
 
-describe("run and interrupt-child slash commands", () => {
-	function setup(state = createState(process.cwd()), commandName = "interrupt-child") {
+describe("run and child-interrupt slash commands", () => {
+	function setup(state = createState(process.cwd()), commandName = "child-interrupt") {
 		const commands = new Map<string, RegisteredSlashCommand>();
 		const events = createEventBus();
 		const sent: unknown[] = [];
@@ -885,6 +885,7 @@ describe("run and interrupt-child slash commands", () => {
 			sessionManager: { getSessionFile: () => "session.jsonl", _rewriteFile: () => { rewrites++; } },
 		});
 		registerSlashCommands!(pi, state);
+		assert.equal(commands.has("interrupt-child"), false);
 		const command = commands.get(commandName);
 		assert.ok(command, `register /${commandName}`);
 		return { command, events, ctx, notifications, statuses, sent, assertNoSteer() {
@@ -893,7 +894,7 @@ describe("run and interrupt-child slash commands", () => {
 		} };
 	}
 
-	it("/interrupt-child argument handling and running-child completions", async (t) => {
+	it("/child-interrupt argument handling and running-child completions", async (t) => {
 		const state = createState(process.cwd());
 		const h = setup(state);
 		const requests: unknown[] = [];
@@ -907,7 +908,7 @@ describe("run and interrupt-child slash commands", () => {
 		});
 		for (const args of ["", "child run", "1 run extra"]) {
 			await h.command.handler(args, h.ctx);
-			assert.deepEqual(h.notifications.pop(), { message: "Usage: /interrupt-child <id>\nNo subagent is running.", type: "error" });
+			assert.deepEqual(h.notifications.pop(), { message: "Usage: /child-interrupt <id>\nNo subagent is running.", type: "error" });
 		}
 		assert.deepEqual(requests, []);
 		assert.deepEqual(h.command.getArgumentCompletions!(""), []);
@@ -990,7 +991,7 @@ describe("run and interrupt-child slash commands", () => {
 		assert.deepEqual(h.notifications, []);
 	});
 
-	it("/interrupt-child abc gets only the working handler's answer when an idle handler registered first", { timeout: 5000 }, async (t) => {
+	it("/child-interrupt abc gets only the working handler's answer when an idle handler registered first", { timeout: 5000 }, async (t) => {
 		const state = createState(process.cwd());
 		const h = setup(state);
 		const expected = "Stop id 'abc' is too short; type at least 4 characters of the id at the start of the row.";
@@ -1019,7 +1020,7 @@ describe("run and interrupt-child slash commands", () => {
 		assert.deepEqual(h.notifications, [{ message: expected, type: "error" }]);
 	});
 
-	it("/interrupt-child reports no handler when the only handler has no session", async (t) => {
+	it("/child-interrupt reports no handler when the only handler has no session", async (t) => {
 		const h = setup();
 		t.after(registerIdleHandler(h.events).dispose);
 		await h.command.handler("abc", h.ctx);
@@ -1028,7 +1029,7 @@ describe("run and interrupt-child slash commands", () => {
 		}]);
 	});
 
-	it("/interrupt-child reports bridge errors without steering or rewriting the session", async () => {
+	it("/child-interrupt reports bridge errors without steering or rewriting the session", async () => {
 		const h = setup();
 		await h.command.handler("1", h.ctx);
 		assert.match(h.notifications.at(-1)!.message, /No slash subagent bridge responded/);
@@ -1045,7 +1046,7 @@ describe("run and interrupt-child slash commands", () => {
 		} finally { bridge.dispose(); }
 	});
 
-	it("/interrupt-child <id> stops a running child when an idle handler registered first", { timeout: 10_000 }, async (t) => {
+	it("/child-interrupt <id> stops a running child when an idle handler registered first", { timeout: 10_000 }, async (t) => {
 		await withTempProject("pi-slash-idle-stop-", async (root) => {
 			const state = createState(root);
 			const h = setup(state);
@@ -1096,7 +1097,7 @@ describe("run and interrupt-child slash commands", () => {
 	});
 
 	for (const explicit of [false, true]) {
-		it(`/interrupt-child stops one child of a blocked foreground run (${explicit ? "prefix" : "full id"})`, async () => {
+		it(`/child-interrupt stops one child of a blocked foreground run (${explicit ? "prefix" : "full id"})`, async () => {
 			await withTempProject("pi-slash-interrupt-", async (root) => {
 				const state = createState(root);
 				const h = setup(state);

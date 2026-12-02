@@ -290,7 +290,7 @@ describe("async job tracker", { skip: !available ? "pi packages not available" :
 				assert.match(ui.text(), /^\s*aabbcc ↳/m, "retained-only tool refresh preserves rows");
 				writeNestedEvent(route, { type: "subagent.nested.child", ts: 2, runId: "returned-nested-run",
 					id: "ddeeff00-child", index: 1, agent: "echo", label: "late work", status: "running" });
-				const completions = (prefix: string) => commands.get("interrupt-child").getArgumentCompletions(prefix);
+				const completions = (prefix: string) => commands.get("child-interrupt").getArgumentCompletions(prefix);
 				await waitForCondition(() => completions("ddeeff").length > 0);
 				assert.equal(completions("ddeeff")[0]?.value, "ddeeff");
 				assert.match(completions("ddeeff")[0].label, /late work/);
