@@ -260,7 +260,7 @@ describe("fork context execution wiring", { skip: !available ? "subagent executo
 			hasUI: false,
 			isProjectTrusted() { return true; },
 			ui: {},
-			modelRegistry: { getAvailable: () => [] },
+			modelRegistry: { getAll: () => [], getAvailable: () => [] },
 			sessionManager,
 		};
 	}

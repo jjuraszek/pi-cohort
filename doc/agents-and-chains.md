@@ -33,6 +33,8 @@ The same order applies in foreground and background runs, including static and f
 
 `model: false` / `thinking: false` in a builtin override clear the pin, so the agent inherits. There is no setting for "use pi's default model": pin a model to diverge from the parent. Values are captured at dispatch; a running async job does not follow a later `/model` switch, and a resume of an unpinned agent picks up the parent's then-current values. A parent model unavailable to the child (missing key, or an extension provider excluded by an agent's `extensions:` setting) fails like an explicitly pinned unknown model; `fallbackModels` behavior is unchanged.
 
+Before a child starts, the parent checks each `provider/id` candidate (the model, then `fallbackModels`). If the parent knows the provider but lacks a credential, it skips the candidate even if the child's `extensions:` or `settings` supply a key. It keeps the candidate if its whole id matches an available model's raw id, ignoring case and the candidate's thinking suffix. Bare ids and providers unknown to the parent pass unchecked. If the parent skips every candidate for a task, that task fails without starting a child: `Model <provider/id> has no usable credential` or `Models <a>, <b> have no usable credential`; a background call returns the error instead of starting its runner.
+
 For one run, put the override in the command:
 
 ```text

@@ -3530,6 +3530,79 @@ ${mockScript}`);
 		assert.match(chainResult.content[0]?.text ?? "", /cwd does not exist/);
 	});
 
+	it("returns a tool error without spawning when the model's provider has no credential", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+		const availableModels = [{ provider: "anthropic", id: "claude-sonnet-4", fullId: "anthropic/claude-sonnet-4" }];
+		const artifactConfig = { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 };
+		const ctx = { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1", uncredentialedProviders: ["openai-codex"] };
+
+		const singleId = `async-no-credential-${Date.now().toString(36)}`;
+		const singleResult = executeAsyncSingle(singleId, {
+			agent: "worker",
+			task: "Do work",
+			agentConfig: makeAgent("worker"),
+			modelOverride: "openai-codex/gpt-6.2-sol:low",
+			availableModels,
+			ctx,
+			artifactConfig,
+			shareEnabled: false,
+			sessionRoot: path.join(tempDir, "sessions"),
+			maxSubagentDepth: 2,
+		});
+
+		assert.equal(singleResult.isError, true);
+		assert.match(singleResult.content[0]?.text ?? "", /Model openai-codex\/gpt-6\.2-sol has no usable credential/);
+
+		assert.equal(fs.existsSync(path.join(ASYNC_DIR, singleId)), false);
+
+		const progressPath = path.join(tempDir, "progress.md");
+		const progress = Buffer.from("Keep this work in progress.\r\n");
+		fs.writeFileSync(progressPath, progress);
+		const refused = { agent: "worker", task: "Do work", progress: true, model: "openai-codex/gpt-6.2-sol" };
+		for (const group of [
+			{ parallel: [refused] },
+			{ expand: { from: { output: "targets", path: "/items" }, maxItems: 2 }, parallel: refused, collect: { as: "results" } },
+		]) {
+			const chainId = `async-no-credential-chain-${Date.now().toString(36)}`;
+			const chainResult = executeAsyncChain(chainId, {
+				chain: [{ agent: "worker", task: "Produce targets", as: "targets", outputSchema: { type: "object" } }, group],
+				agents: [makeAgent("worker")],
+				availableModels,
+				ctx,
+				artifactConfig,
+				shareEnabled: false,
+				sessionRoot: path.join(tempDir, "sessions"),
+				maxSubagentDepth: 2,
+			});
+
+			assert.equal(chainResult.isError, true);
+			assert.match(chainResult.content[0]?.text ?? "", /Model openai-codex\/gpt-6\.2-sol has no usable credential/);
+			assert.deepEqual(fs.readFileSync(progressPath), progress);
+			assert.equal(fs.existsSync(path.join(ASYNC_DIR, chainId)), false);
+		}
+	});
+
+	for (const mode of ["single", "chain"]) {
+		it(`publishes the credentialed fallback as the background ${mode} model`, { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+			mockPi.onCall({ output: "Done" });
+			const id = `async-credentialed-${mode}-${Date.now().toString(36)}`;
+			const worker = makeAgent("worker", { model: "openai-codex/gpt-6.2-sol:low", fallbackModels: ["anthropic/claude-sonnet-4"], thinking: "low" });
+			const params = {
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1", uncredentialedProviders: ["openai-codex"] },
+				availableModels: [{ provider: "anthropic", id: "claude-sonnet-4", fullId: "anthropic/claude-sonnet-4" }],
+				artifactConfig: { enabled: false }, shareEnabled: false, maxSubagentDepth: 2,
+			};
+			const step = { agent: "worker", task: "Do work" };
+			const started = mode === "single"
+				? executeAsyncSingle(id, { ...params, ...step, agentConfig: worker })
+				: executeAsyncChain(id, { ...params, chain: [step], agents: [worker] });
+			assert.equal(started.details.asyncId, id, started.content[0]?.text);
+			const config = JSON.parse(fs.readFileSync(typesMod!.getAsyncConfigPath(id), "utf8"));
+			await waitForAsyncResultFile(id);
+			assert.equal(config.steps[0].model, "anthropic/claude-sonnet-4:low");
+			assert.deepEqual(config.steps[0].modelCandidates, ["anthropic/claude-sonnet-4:low"]);
+		});
+	}
+
 	it("returns a tool error when the async runner process cannot spawn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
 		const runtime = { ...mockPi.runtime, nodeExecPath: path.join(tempDir, "missing-node") };
 		{

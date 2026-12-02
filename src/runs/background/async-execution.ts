@@ -22,7 +22,7 @@ import { ensureJitiCliPath, resolveHostModuleAliases } from "../shared/jiti-cli.
 export { createJitiCliResolver } from "../shared/jiti-cli.ts";
 import { buildSkillInjection, normalizeSkillInput, resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { resolveChildCwd } from "../../shared/utils.ts";
-import { buildModelCandidates, resolveModelCandidate, type AvailableModelInfo } from "../shared/model-fallback.ts";
+import { buildModelCandidates, dropUncredentialedModels, resolveModelCandidate, type AvailableModelInfo } from "../shared/model-fallback.ts";
 import { resolveEffectiveThinking } from "../../shared/model-info.ts";
 import { resolveExpectedWorktreeAgentCwd } from "../shared/worktree.ts";
 import { buildWorkflowGraphSnapshot } from "../shared/workflow-graph.ts";
@@ -57,6 +57,8 @@ interface AsyncExecutionContext {
 	cwd: string;
 	currentSessionId: string;
 	currentModelProvider?: string;
+	/** Providers the parent knows but holds no credential for, captured at dispatch */
+	uncredentialedProviders?: string[];
 	/** Parent session model as provider/id, captured at dispatch */
 	parentModel?: string;
 	/** Parent session thinking level, captured at dispatch */
@@ -463,6 +465,7 @@ export function executeAsyncChain(
 		};
 	}
 
+	const progressDirs: string[] = [];
 	let progressInstructionCreated = false;
 	const buildStepOverrides = (s: SequentialStep): StepOverrides => {
 		const stepSkillInput = normalizeSkillInput(s.skill);
@@ -516,8 +519,14 @@ export function executeAsyncChain(
 
 		const primaryRaw = behavior.model ?? a.model ?? ctx.parentModel;
 		const thinking = a.thinking ?? ctx.parentThinking;
+		const { candidates, error: credentialError } = dropUncredentialedModels(
+			buildModelCandidates(primaryRaw, a.fallbackModels, availableModels, ctx.currentModelProvider),
+			ctx.uncredentialedProviders,
+			availableModels,
+		);
+		if (credentialError) throw new AsyncStartValidationError(credentialError);
 		const primaryModel = resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider);
-		const model = applyThinkingSuffix(primaryModel, thinking);
+		const model = applyThinkingSuffix(primaryModel && !candidates.includes(primaryModel) ? candidates[0] : primaryModel, thinking);
 		return {
 			agent: s.agent,
 			task,
@@ -528,9 +537,7 @@ export function executeAsyncChain(
 			cwd: stepCwd,
 			model,
 			thinking: resolveEffectiveThinking(model, thinking),
-			modelCandidates: buildModelCandidates(primaryRaw, a.fallbackModels, availableModels, ctx.currentModelProvider).map((candidate) =>
-				applyThinkingSuffix(candidate, thinking),
-			),
+			modelCandidates: candidates.map((candidate) => applyThinkingSuffix(candidate, thinking)),
 			tools: a.tools,
 			extensions: a.extensions,
 			settings: mergeChildSettings(a.settings, s.settings),
@@ -576,7 +583,7 @@ export function executeAsyncChain(
 				});
 				const progressPrecreated = parallelBehaviors.some((behavior) => behavior.progress);
 				if (progressPrecreated) {
-					if (!s.worktree) writeInitialProgressFile(groupCwd);
+					if (!s.worktree) progressDirs.push(groupCwd);
 					progressInstructionCreated = true;
 				}
 				return {
@@ -611,7 +618,7 @@ export function executeAsyncChain(
 				const behavior = suppressProgressForReadOnlyTask(resolveStepBehavior(agent, buildStepOverrides(s.parallel), chainSkills), s.parallel.task, originalTask);
 				const progressPrecreated = behavior.progress;
 				if (progressPrecreated) {
-					writeInitialProgressFile(runnerCwd);
+					progressDirs.push(runnerCwd);
 					progressInstructionCreated = true;
 				}
 				return {
@@ -636,9 +643,11 @@ export function executeAsyncChain(
 			return buildSeqStep(s as SequentialStep, nextSessionFile());
 		});
 	} catch (error) {
+		fs.rmSync(asyncDir, { recursive: true, force: true });
 		if (error instanceof UnavailableSubagentSkillError || error instanceof AsyncStartValidationError) return formatAsyncStartError(resultMode, error.message);
 		throw error;
 	}
+	for (const dir of progressDirs) writeInitialProgressFile(dir);
 
 	let spawnResult: { pid?: number; error?: string } = {};
 	try {
@@ -807,6 +816,23 @@ export function executeAsyncSingle(
 	const asyncDir = inheritedNestedRoute
 		? path.join(RUN_STATE_ROOT_DIR, "nested-subagent-runs", inheritedNestedRoute.rootRunId, id)
 		: path.join(ASYNC_DIR, id);
+
+	const effectiveOutput = normalizeSingleOutputOverride(params.output, agentConfig.output);
+	const outputPath = resolveSingleOutputPath(effectiveOutput, ctx.cwd, runnerCwd);
+	const outputMode = params.outputMode ?? "inline";
+	const validationError = validateFileOnlyOutputMode(outputMode, outputPath, `Async single run (${agent})`);
+	if (validationError) return formatAsyncStartError("single", validationError);
+	const taskWithOutputInstruction = injectSingleOutputInstruction(task, outputPath);
+	const primaryRaw = params.modelOverride ?? agentConfig.model ?? ctx.parentModel;
+	const thinking = agentConfig.thinking ?? ctx.parentThinking;
+	const { candidates, error: credentialError } = dropUncredentialedModels(
+		buildModelCandidates(primaryRaw, agentConfig.fallbackModels, availableModels, ctx.currentModelProvider),
+		ctx.uncredentialedProviders,
+		availableModels,
+	);
+	if (credentialError) return formatAsyncStartError("single", credentialError);
+	const primaryModel = resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider);
+	const model = applyThinkingSuffix(primaryModel && !candidates.includes(primaryModel) ? candidates[0] : primaryModel, thinking);
 	try {
 		fs.mkdirSync(path.dirname(asyncDir), { recursive: true });
 		fs.mkdirSync(asyncDir);
@@ -819,15 +845,6 @@ export function executeAsyncSingle(
 		};
 	}
 
-	const effectiveOutput = normalizeSingleOutputOverride(params.output, agentConfig.output);
-	const outputPath = resolveSingleOutputPath(effectiveOutput, ctx.cwd, runnerCwd);
-	const outputMode = params.outputMode ?? "inline";
-	const validationError = validateFileOnlyOutputMode(outputMode, outputPath, `Async single run (${agent})`);
-	if (validationError) return formatAsyncStartError("single", validationError);
-	const taskWithOutputInstruction = injectSingleOutputInstruction(task, outputPath);
-	const primaryRaw = params.modelOverride ?? agentConfig.model ?? ctx.parentModel;
-	const thinking = agentConfig.thinking ?? ctx.parentThinking;
-	const model = applyThinkingSuffix(resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider), thinking);
 	let spawnResult: { pid?: number; error?: string } = {};
 	try {
 		spawnResult = publishAndSpawnRunner(
@@ -841,9 +858,7 @@ export function executeAsyncSingle(
 						cwd: runnerCwd,
 						model,
 						thinking: resolveEffectiveThinking(model, thinking),
-						modelCandidates: buildModelCandidates(primaryRaw, agentConfig.fallbackModels, availableModels, ctx.currentModelProvider).map((candidate) =>
-							applyThinkingSuffix(candidate, thinking),
-						),
+						modelCandidates: candidates.map((candidate) => applyThinkingSuffix(candidate, thinking)),
 						tools: agentConfig.tools,
 						extensions: agentConfig.extensions,
 						settings: mergeChildSettings(agentConfig.settings, params.settings),

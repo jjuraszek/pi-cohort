@@ -568,6 +568,33 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 		assert.deepEqual(result.attemptedModels, ["github-copilot/gpt-5-mini"]);
 	});
 
+	it("fails without starting a child when the model's provider has no credential", async () => {
+		const result = await runSync(tempDir, [makeAgent("echo")], "echo", "Task", {
+			modelOverride: "openai-codex/gpt-6.2-sol:low",
+			availableModels: [{ provider: "anthropic", id: "claude-sonnet-4", fullId: "anthropic/claude-sonnet-4" }],
+			uncredentialedProviders: ["openai-codex"],
+		});
+
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.error, "Model openai-codex/gpt-6.2-sol has no usable credential");
+		assert.equal(mockPi.callCount(), 0);
+	});
+
+	it("starts the child on a credentialed fallback when the primary model has no credential", async () => {
+		mockPi.onCall({ output: "Done" });
+		const result = await runSync(tempDir, [makeAgent("echo", {
+			model: "openai-codex/gpt-6.2-sol",
+			fallbackModels: ["anthropic/claude-sonnet-4"],
+		})], "echo", "Task", {
+			availableModels: [{ provider: "anthropic", id: "claude-sonnet-4", fullId: "anthropic/claude-sonnet-4" }],
+			uncredentialedProviders: ["openai-codex"],
+		});
+
+		assert.equal(result.exitCode, 0);
+		assert.deepEqual(result.attemptedModels, ["anthropic/claude-sonnet-4"]);
+		assert.equal(mockPi.callCount(), 1);
+	});
+
 	it("inherits the parent session model and thinking when neither call nor agent sets one", async () => {
 		mockPi.onCall({ output: "Done" });
 		const result = await runSync(tempDir, [makeAgent("echo")], "echo", "Task", {
@@ -1212,6 +1239,27 @@ describe("single sync execution", { skip: !available ? "pi packages not availabl
 			assert.equal(result.details.results[0].error, diagnostic || undefined);
 		});
 	}
+
+	it("fails fast on a provider the parent knows without a credential and leaves unknown providers to the child", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
+		const ctx = {
+			...makeMinimalCtx(tempDir),
+			modelRegistry: {
+				getAll: () => [{ provider: "anthropic", id: "claude-sonnet-4" }, { provider: "openai-codex", id: "gpt-6.2-sol" }],
+				getAvailable: () => [{ provider: "anthropic", id: "claude-sonnet-4" }],
+			},
+		};
+		const executor = makeExecutor();
+
+		const uncredentialed = await executor.execute("no-credential", { agent: "echo", task: "go", model: "openai-codex/gpt-6.2-sol" }, new AbortController().signal, undefined, ctx);
+		assert.equal(uncredentialed.isError, true);
+		assert.match(uncredentialed.content[0]?.text ?? "", /Model openai-codex\/gpt-6\.2-sol has no usable credential/);
+		assert.equal(mockPi.callCount(), 0);
+
+		mockPi.onCall({ output: "ok" });
+		const childOnly = await executor.execute("child-only-provider", { agent: "echo", task: "go", model: "child-only/model-x" }, new AbortController().signal, undefined, ctx);
+		assert.equal(childOnly.isError, undefined);
+		assert.equal(mockPi.callCount(), 1);
+	});
 
 	it("keeps configured single output opt-in at the top-level", { skip: !createSubagentExecutor ? "executor not importable" : undefined }, async () => {
 		const executor = makeExecutor([makeAgent("echo", { output: "default-report.md" })]);

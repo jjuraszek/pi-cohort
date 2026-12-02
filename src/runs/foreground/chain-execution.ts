@@ -65,7 +65,7 @@ import {
 	MAX_CONCURRENCY,
 	resolveChildMaxSubagentDepth,
 } from "../../shared/types.ts";
-import { resolveModelCandidate } from "../shared/model-fallback.ts";
+import { listUncredentialedProviders, resolveModelCandidate } from "../shared/model-fallback.ts";
 import { applyThinkingSuffix } from "../shared/pi-args.ts";
 import { validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import { buildWorkflowGraphSnapshot } from "../shared/workflow-graph.ts";
@@ -334,6 +334,7 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 				settings: task.settings,
 				availableModels: input.availableModels,
 				preferredModelProvider: input.ctx.model?.provider,
+				uncredentialedProviders: listUncredentialedProviders(input.ctx.modelRegistry),
 				parentModel: parentModelFullId(input.ctx.model),
 				parentThinking: input.ctx.thinkingLevel,
 				parentSessionLabel: resolveSessionLabel(input.ctx.sessionManager),
@@ -1191,6 +1192,7 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 					settings: seqStep.settings,
 					availableModels,
 					preferredModelProvider: ctx.model?.provider,
+					uncredentialedProviders: listUncredentialedProviders(ctx.modelRegistry),
 					parentModel: parentModelFullId(ctx.model),
 					parentThinking: ctx.thinkingLevel,
 					parentSessionLabel: resolveSessionLabel(ctx.sessionManager),

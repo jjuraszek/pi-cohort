@@ -52,6 +52,7 @@ import { mergeChildSettings } from "../shared/child-settings.ts";
 import { captureSingleOutputSnapshot, formatFileOnlyFailure, validateFileOnlyOutputMode } from "../shared/single-output.ts";
 import {
 	buildModelCandidates,
+	dropUncredentialedModels,
 	formatModelAttemptNote,
 	isRetryableModelFailure,
 } from "../shared/model-fallback.ts";
@@ -818,12 +819,13 @@ async function runOwnedSync(
 			systemPrompt = systemPrompt ? `${systemPrompt}\n\n${skillInjection}` : skillInjection;
 		}
 
-		const candidates = buildModelCandidates(
+		const { candidates, error: credentialError } = dropUncredentialedModels(buildModelCandidates(
 			options.modelOverride ?? agent.model ?? options.parentModel,
 			agent.fallbackModels,
 			options.availableModels,
 			options.preferredModelProvider,
-		);
+		), options.uncredentialedProviders, options.availableModels);
+		if (credentialError) return failedResult(agentName, task, credentialError);
 		const effectiveAgent: AgentConfig = {
 			...agent,
 			thinking: agent.thinking ?? options.parentThinking,

@@ -134,7 +134,7 @@ function ctx(root: string, sessionFile: string | null = null) {
 		hasUI: false,
 		isProjectTrusted() { return true; },
 		sessionManager: { getSessionId() { return "session"; }, getSessionFile() { return sessionFile; }, getSessionName() { return undefined; } },
-		modelRegistry: { getAvailable() { return []; } },
+		modelRegistry: { getAll() { return []; }, getAvailable() { return []; } },
 	} as any;
 }
 

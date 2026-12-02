@@ -19,7 +19,7 @@ import { POLL_INTERVAL_MS } from "../../shared/types.ts";
 import { runSync } from "./execution.ts";
 import { formatInterruptedCleanup } from "../../shared/formatters.ts";
 import { recordSyncCost, renderGrandTotal, sumNestedCost } from "../../extension/grand-total.ts";
-import { resolveModelCandidate } from "../shared/model-fallback.ts";
+import { listUncredentialedProviders, resolveModelCandidate } from "../shared/model-fallback.ts";
 import { aggregateParallelOutputs } from "../shared/parallel-utils.ts";
 import { recordRun } from "../shared/run-history.ts";
 import { validateAcceptanceInput } from "../shared/acceptance.ts";
@@ -231,6 +231,7 @@ function buildAsyncContext(ctx: ExtensionContext, deps: CallExecutorDeps, cwd: s
 		cwd,
 		currentSessionId: deps.state.currentSessionId!,
 		currentModelProvider: ctx.model?.provider,
+		uncredentialedProviders: listUncredentialedProviders(ctx.modelRegistry),
 		parentModel: parentModelFullId(ctx.model),
 		parentThinking: ctx.thinkingLevel,
 		parentSessionLabel: resolveSessionLabel(ctx.sessionManager),
@@ -1523,6 +1524,7 @@ async function runForegroundParallelTasks(input: ForegroundParallelRunInput): Pr
 			settings: task.settings,
 			availableModels: input.availableModels,
 			preferredModelProvider: input.ctx.model?.provider,
+			uncredentialedProviders: listUncredentialedProviders(input.ctx.modelRegistry),
 			parentModel: parentModelFullId(input.ctx.model),
 			parentThinking: input.ctx.thinkingLevel,
 			parentSessionLabel: resolveSessionLabel(input.ctx.sessionManager),
@@ -2103,6 +2105,7 @@ async function runSinglePath(data: ExecutionContextData, deps: CallExecutorDeps)
 		settings: params.settings,
 		availableModels,
 		preferredModelProvider: currentProvider,
+		uncredentialedProviders: listUncredentialedProviders(ctx.modelRegistry),
 		parentModel: parentModelFullId(ctx.model),
 		parentThinking: ctx.thinkingLevel,
 		parentSessionLabel: resolveSessionLabel(ctx.sessionManager),

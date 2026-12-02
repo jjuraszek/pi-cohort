@@ -8,6 +8,11 @@
 ### Changed
 - **Breaking:** Use `/child-interrupt <id>` to stop a child or run. The old `/interrupt-child` spelling is no longer a command; typing it sends an ordinary message to the calling agent instead. The `interrupt` tool action is unchanged. (#83)
 
+## [8.5.3] - 2026-12-02
+
+### Fixed
+- A subagent task whose model's provider the parent session knows but has no credential for now fails at once with `Model openai-codex/gpt-6.2-sol has no usable credential` instead of starting a child that waits forever on a request it cannot send. A fallback model with a credential runs instead when the agent lists one. (#84)
+
 ## [8.5.2] - 2026-11-25
 
 ### Fixed

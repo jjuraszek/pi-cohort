@@ -150,7 +150,7 @@ function createCommandContext(
 			onTerminalInput: () => () => {},
 			custom: overrides.custom ?? (async () => undefined),
 		},
-		modelRegistry: { getAvailable: () => [] },
+		modelRegistry: { getAll: () => [], getAvailable: () => [] },
 		sessionManager: overrides.sessionManager ?? {
 			getSessionFile: () => null,
 			getSessionId: () => "session-test",
