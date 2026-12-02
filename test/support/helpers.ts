@@ -115,6 +115,7 @@ interface MinimalCtx {
 		getSessionName: () => string | undefined;
 	};
 	modelRegistry: {
+		getAll: () => Array<{ provider: string; id: string }>;
 		getAvailable: () => Array<{ provider: string; id: string }>;
 	};
 	model?: { provider: string; id?: string };
@@ -133,6 +134,7 @@ export function makeMinimalCtx(cwd: string): MinimalCtx {
 			getSessionName: () => undefined,
 		},
 		modelRegistry: {
+			getAll: () => [],
 			getAvailable: () => [],
 		},
 	};

@@ -1,4 +1,4 @@
-import type { ModelInfo as AvailableModelInfo } from "../../shared/model-info.ts";
+import { splitKnownThinkingSuffix, type ModelInfo as AvailableModelInfo } from "../../shared/model-info.ts";
 import type { Usage } from "../../shared/types.ts";
 
 export type { AvailableModelInfo };
@@ -55,6 +55,42 @@ export function buildModelCandidates(
 		candidates.push(normalized);
 	}
 	return candidates;
+}
+
+/** Providers the parent's registry knows but holds no credential for. A provider only a child's own extensions register is absent, so its models reach the child unchecked. */
+export function listUncredentialedProviders(registry: {
+	getAll(): Array<{ provider: string }>;
+	getAvailable(): Array<{ provider: string }>;
+}): string[] {
+	const credentialed = new Set(registry.getAvailable().map((model) => model.provider));
+	return [...new Set(registry.getAll().map((model) => model.provider))].filter((provider) => !credentialed.has(provider));
+}
+
+/** pi starts a child on a provider it has no credential for and waits on a request it cannot send, so such candidates never reach a child. Bare ids pass: pi resolves them itself. */
+export function dropUncredentialedModels(
+	candidates: string[],
+	uncredentialedProviders: string[] | undefined,
+	availableModels: AvailableModelInfo[] | undefined,
+): { candidates: string[]; error?: string } {
+	if (!uncredentialedProviders || uncredentialedProviders.length === 0) return { candidates };
+	const uncredentialed = new Set(uncredentialedProviders.map((provider) => provider.toLowerCase()));
+	const known = new Set(uncredentialed);
+	for (const model of availableModels ?? []) known.add(model.provider.toLowerCase());
+	const providers = [...known].sort((a, b) => b.length - a.length);
+	const usable = candidates.filter((candidate) => {
+		const id = splitKnownThinkingSuffix(candidate).baseModel.toLowerCase();
+		const provider = providers.find((name) => id.startsWith(`${name}/`));
+		return provider === undefined || !uncredentialed.has(provider)
+			|| (availableModels ?? []).some((entry) => entry.id.toLowerCase() === id);
+	});
+	if (usable.length > 0 || candidates.length === 0) return { candidates: usable };
+	const models = candidates.map((candidate) => splitKnownThinkingSuffix(candidate).baseModel);
+	return {
+		candidates: usable,
+		error: models.length === 1
+			? `Model ${models[0]} has no usable credential`
+			: `Models ${models.join(", ")} have no usable credential`,
+	};
 }
 
 const RETRYABLE_MODEL_FAILURE_PATTERNS = [

@@ -200,7 +200,7 @@ Inspect env.
 		const createdName = "created-env-agent";
 		const created = handleCreate(
 			{ config: { name: createdName, description: "Created in env dir", scope: "user" } },
-			{ cwd, modelRegistry: { getAvailable: () => [] } },
+			{ cwd, modelRegistry: { getAll: () => [], getAvailable: () => [] } },
 		);
 		assert.equal(created.isError, false, readText(created));
 		assert.equal(fs.existsSync(path.join(agentDir, "agents", `${createdName}.md`)), true);

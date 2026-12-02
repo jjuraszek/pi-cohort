@@ -854,6 +854,8 @@ export interface RunSyncOptions {
 	availableModels?: Array<{ provider: string; id: string; fullId: string }>;
 	/** Current parent-session provider to prefer for ambiguous bare model ids */
 	preferredModelProvider?: string;
+	/** Providers the parent knows but holds no credential for; their `provider/id` candidates never reach a child */
+	uncredentialedProviders?: string[];
 	/** Parent session model as provider/id; used when neither the call nor the agent names a model */
 	parentModel?: string;
 	/** Parent session thinking level; used when the agent sets no `thinking` */

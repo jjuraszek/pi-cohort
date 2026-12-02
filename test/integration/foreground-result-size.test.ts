@@ -91,7 +91,7 @@ function makeCtx(cwd: string) {
 			getSessionFile: () => null,
 			getSessionName: () => undefined,
 		},
-		modelRegistry: { getAvailable: () => [] },
+		modelRegistry: { getAll: () => [], getAvailable: () => [] },
 	};
 }
 

@@ -174,7 +174,7 @@ describe("builtin agent disabling", () => {
 
 		const text = readText(handleList(
 			{},
-			{ cwd: tempProject, modelRegistry: { getAvailable: () => [] } },
+			{ cwd: tempProject, modelRegistry: { getAll: () => [], getAvailable: () => [] } },
 		));
 
 		assert.match(text, /Executable agents:\n- helper \(project\): Helper/);
