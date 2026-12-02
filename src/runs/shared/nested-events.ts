@@ -79,7 +79,9 @@ export function createForegroundChild(owner: ForegroundOwner | undefined, agent:
 
 export function setForegroundBackend(owner: ForegroundOwner | undefined, id: string, backend: ChildBackend): void {
 	const child = owner?.children.get(id);
-	if (child) child.backend = backend;
+	if (!child) return;
+	child.backend = backend;
+	if (backend === "undecided") child.progress = undefined;
 }
 
 export function updateForegroundChild(owner: ForegroundOwner | undefined, id: string, fields: Partial<NestedStepSummary>, progress?: AgentProgress): void {
@@ -91,7 +93,10 @@ export function updateForegroundChild(owner: ForegroundOwner | undefined, id: st
 	const route = owner.nestedRoute;
 	if (!route || route.rootRunId === owner.runId) return;
 	try {
-		writeNestedEvent(route, { ...fields, type: "subagent.nested.child", ts: Date.now(), runId: owner.runId, id,
+		const live = progress && { activityState: progress.activityState, lastActivityAt: progress.lastActivityAt,
+			currentTool: progress.currentTool, currentToolStartedAt: progress.currentToolStartedAt, currentPath: progress.currentPath,
+			turnCount: progress.turnCount, toolCount: progress.toolCount, children: progress.children, error: progress.error };
+		writeNestedEvent(route, { ...live, ...fields, type: "subagent.nested.child", ts: Date.now(), runId: owner.runId, id,
 			agent: child.agent, label: child.label, index: child.index, status: child.state });
 	} catch (error) {
 		console.error("Failed to emit nested foreground child event:", error);

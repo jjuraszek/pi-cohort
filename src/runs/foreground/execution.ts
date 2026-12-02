@@ -37,10 +37,10 @@ import {
 import {
 	getFinalOutput,
 	findLatestSessionFile,
-	extractToolArgsPreview,
 	extractTextFromContent,
 } from "../../shared/utils.ts";
 import { buildSkillInjection, resolveSkillsWithFallback } from "../../agents/skills.ts";
+import { OpenToolCalls } from "../shared/open-tool-calls.ts";
 import { blockedLine } from "../shared/completion-guard.ts";
 import { getPiSpawnCommand, PiRuntimeLaunchError } from "../shared/pi-spawn.ts";
 import { pinChildAgentDir } from "../../shared/agent-dir.ts";
@@ -62,7 +62,6 @@ import {
 	nextLongRunningTrigger,
 	recordMutatingFailure,
 	resetMutatingFailureState,
-	resolveCurrentPath,
 	shouldEscalateMutatingFailures,
 	summarizeRecentMutatingFailures,
 } from "../shared/long-running-guard.ts";
@@ -200,6 +199,9 @@ async function runSingleAttempt(
 		let removeAbortListener: (() => void) | undefined;
 		let removeInterruptListener: (() => void) | undefined;
 		let activityTimer: NodeJS.Timeout | undefined;
+		const openCalls = new OpenToolCalls();
+		let partialUpdatePending = false;
+		const publishCall = () => { progress.inFlightOutput = openCalls.publish(progress)?.output; };
 
 
 		// Structured continuations can outlive a prose stop; drain only after settlement.
@@ -414,6 +416,7 @@ async function runSingleAttempt(
 
 		const fireUpdate = () => {
 			if (!options.onUpdate || processClosed) return;
+			partialUpdatePending = false;
 			progress.durationMs = Date.now() - startTime;
 			emitUpdateSnapshot(getFinalOutput(result.messages) || "(running...)");
 		};
@@ -421,7 +424,7 @@ async function runSingleAttempt(
 		const processLine = (line: string) => {
 			if (!line.trim()) return;
 			jsonlWriter.writeLine(line);
-			let evt: { type?: string; message?: Message; toolName?: string; args?: unknown; aborted?: boolean };
+			let evt: { type?: string; message?: Message; toolName?: string; toolCallId?: string; partialResult?: { content?: unknown }; args?: unknown; aborted?: boolean };
 			try {
 				evt = JSON.parse(line) as typeof evt;
 			} catch {
@@ -458,28 +461,24 @@ async function runSingleAttempt(
 					? evt.args as Record<string, unknown>
 					: {};
 				progress.toolCount++;
-				progress.currentTool = evt.toolName;
-				progress.currentToolArgs = extractToolArgsPreview(toolArgs);
-				progress.currentToolStartedAt = now;
-				progress.currentPath = resolveCurrentPath(evt.toolName, toolArgs);
+				const call = openCalls.start(evt.toolCallId, evt.toolName ?? "tool", toolArgs, now);
+				publishCall();
 				const mutates = isMutatingTool(evt.toolName, toolArgs);
 				observedMutationAttempt = observedMutationAttempt || mutates;
-				pendingToolResult = { tool: evt.toolName ?? "tool", path: progress.currentPath, mutates, startedAt: now };
+				pendingToolResult = { tool: call.name, path: call.path, mutates, startedAt: now };
 				fireUpdate();
 			}
 
+			if (evt.type === "tool_execution_update") {
+				openCalls.update(evt.toolCallId, evt.partialResult);
+				publishCall();
+				partialUpdatePending = true;
+			}
+
 			if (evt.type === "tool_execution_end") {
-				if (progress.currentTool) {
-					progress.recentTools.push({
-						tool: progress.currentTool,
-						args: progress.currentToolArgs || "",
-						endMs: now,
-					});
-				}
-				progress.currentTool = undefined;
-				progress.currentToolArgs = undefined;
-				progress.currentToolStartedAt = undefined;
-				progress.currentPath = undefined;
+				const ended = openCalls.end(evt.toolCallId);
+				if (ended) progress.recentTools.push({ tool: ended.name, args: ended.args, endMs: now });
+				publishCall();
 				fireUpdate();
 			}
 
@@ -545,11 +544,11 @@ async function runSingleAttempt(
 			}
 		};
 
-		if (controlConfig.enabled || options.structuredOutput) {
+		if (options.onUpdate || controlConfig.enabled || options.structuredOutput) {
 			activityTimer = setInterval(() => {
 				if (processClosed || settled) return;
 				const now = Date.now();
-				if (updateActivityState(now)) {
+				if (updateActivityState(now) || partialUpdatePending) {
 					progress.durationMs = now - startTime;
 					fireUpdate();
 				}

@@ -345,7 +345,7 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 				forwardedFlags: input.forwardedFlags,
 				projectTrust: input.projectTrust,
 				onUpdate: (progressUpdate) => {
-						updateForegroundChild(input.foregroundControl, id, { status: "running", ...progressUpdate.details?.progress?.[0] }, progressUpdate.details?.progress?.[0]);
+						updateForegroundChild(input.foregroundControl, id, { status: "running" }, progressUpdate.details?.progress?.[0]);
 						const stepResults = progressUpdate.details?.results || [];
 						const stepProgress = progressUpdate.details?.progress || [];
 						if (input.foregroundControl && stepProgress.length > 0) {
@@ -1200,7 +1200,7 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 					acceptance: seqStep.acceptance,
 					acceptanceContext: { mode: "chain" },
 					onUpdate: (p) => {
-							updateForegroundChild(foregroundControl, id, { ...p.details?.progress?.[0], status: "running" }, p.details?.progress?.[0]);
+							updateForegroundChild(foregroundControl, id, { status: "running" }, p.details?.progress?.[0]);
 							const stepResults = p.details?.results || [];
 							const stepProgress = p.details?.progress || [];
 							if (foregroundControl && stepProgress.length > 0) {

@@ -10,7 +10,7 @@ import { updateBackgroundStopInventory } from "../../src/runs/background/run-id-
 import { ASYNC_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
 import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
-import { createEventBus, createMockPi, makeAgent, makeMinimalCtx, makeParentSessionCtx } from "../support/helpers.ts";
+import { createEventBus, createMockPi, events, makeAgent, makeMinimalCtx, makeParentSessionCtx } from "../support/helpers.ts";
 
 function setup(t: TestContext, cwd = process.cwd()) {
 	const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
@@ -153,6 +153,37 @@ it("checking a live child in a saved session leaves the caller and the child's r
 		controller.abort();
 		await pending;
 	}
+});
+
+it("a live check sees cumulative output without a progress callback for each partial result", async (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "printing-child-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const { ctx, state, pi, check, appendEntry } = setup(t, root);
+	const mock = createMockPi();
+	mock.install();
+	t.after(() => mock.uninstall());
+	const updates = Array.from({ length: 20 }, (_, i) => ({ type: "tool_execution_update", toolCallId: "A", toolName: "bash", partialResult: { content: [{ type: "text", text: `Progress: ${i + 1}` }] } }));
+	mock.onCall({ steps: [
+		{ jsonl: [{ ...events.toolStart("bash"), toolCallId: "A" }, ...updates] },
+		{ delay: 2000, jsonl: [{ ...events.toolEnd("bash"), toolCallId: "A" }, events.assistantMessage("Finished")] },
+	] });
+	const executor = createSubagentExecutor({ captureRuntime: mock.captureRuntime, state: state as SubagentState,
+		pi: { events: pi.events, getSessionName: () => undefined }, resolveConfig: () => ({ control: { enabled: false } }),
+		tempArtifactsDir: root, getSubagentSessionRoot: () => root, expandTilde: value => value,
+		discoverAgents: () => ({ agents: [makeAgent("scout", { completionGuard: false })] }),
+	});
+	const controller = new AbortController();
+	let published = 0;
+	let midRun: Promise<void> | undefined;
+	const result = await executor.execute("printing-child", { agent: "scout", task: "Print progress", async: false }, controller.signal, update => {
+		const output = update.details?.progress?.[0]?.inFlightOutput;
+		if (output) published++;
+		if (!midRun && output?.lines.includes("Progress: 20")) midRun = check();
+	}, { ...makeMinimalCtx(root), sessionManager: ctx.sessionManager });
+	await midRun;
+	assert.equal(result.details.results[0].exitCode, 0);
+	assert.ok(published > 0 && published < updates.length, `published ${published} partial results`);
+	assert.deepEqual(appendEntry.mock.calls[0].arguments[1].children[0].output, ["Progress: 20"]);
 });
 
 for (const mode of ["foreground", "background", "both"]) {

@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { it } from "node:test";
+import { listCheckTargets, isInspectable, snapshotChild } from "../../src/runs/shared/child-snapshot.ts";
+import { OpenToolCalls } from "../../src/runs/shared/open-tool-calls.ts";
+import type { SubagentState } from "../../src/shared/types.ts";
+
+const partial = (text: string) => ({ content: [{ type: "text", text }] });
+
+it("selects one open call's timing and latest output even when another call starts or ends", () => {
+	for (const name of ["bash", "custom"]) {
+		const calls = new OpenToolCalls();
+		calls.start("A", name, {}, 100);
+		calls.start("B", "read", {}, 200);
+		assert.equal(calls.selected()?.id, "B");
+		calls.update("A", partial("earlier"));
+		calls.update("A", partial("x".repeat(8001)));
+		assert.equal(calls.end("B")?.name, "read");
+		const call = calls.selected()!;
+		assert.deepEqual([call.id, call.name, call.startedAt], ["A", name, 100]);
+		const child = snapshotChild({ id: "abcdefg", agent: "worker", mode: "foreground", state: "running",
+			progress: { id: "abcdefg", index: 0, agent: "worker", status: "running", task: "Test", recentTools: [], recentOutput: [], toolCount: 2, tokens: 0, durationMs: 220,
+				currentTool: call.name, currentToolStartedAt: call.startedAt, lastActivityAt: 300, inFlightOutput: call.output } }, 320, "abcdef");
+		assert.deepEqual([child.tool, child.toolRunningMs, child.idleMs, child.output], [name, 220, 20, ["x".repeat(8000)]]);
+		assert.match(child.notes.join(" "), /earlier output was cut/i);
+		assert.equal(/latest partial result/i.test(child.notes.join(" ")), name !== "bash");
+		calls.end("A");
+		assert.equal(calls.selected(), undefined);
+	}
+});
+
+it("reads the selected step and call from status and the tail even when its start is outside the window", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "child-snapshot-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const state = { currentSessionId: "parent", asyncJobs: new Map([["job", { asyncId: "job", asyncDir: dir }]]), foregroundControls: new Map(), retainedNestedRoutes: new Map() } as SubagentState;
+	const step = { id: "abcdefg", agent: "worker", backend: "native", status: "running", currentTool: "bash", currentToolCallId: "A", currentToolStartedAt: 100, lastActivityAt: 300 };
+	fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ runId: "job", sessionId: "parent", steps: [{}, step] }));
+	const update = (index: number, id: string, text: string) => ({ type: "tool_execution_update", subagentStepIndex: index, toolCallId: id, partialResult: partial(text) });
+	fs.writeFileSync(path.join(dir, "events.jsonl"), [{ type: "tool_execution_start", subagentStepIndex: 1, toolCallId: "A" }, { text: "x".repeat(600000) }, update(1, "A", "earlier"), update(1, "A", "one\ntwo"), update(1, "ended", "wrong call"), update(0, "A", "wrong step")].map(e => JSON.stringify(e)).join("\n") + "\n");
+	const [target] = listCheckTargets(state).filter(isInspectable);
+	const child = snapshotChild(target, 320, "abcdef");
+	assert.deepEqual([child.agent, child.state, child.mode, child.tool, child.toolRunningMs, child.idleMs, child.output], ["worker", "running", "background", "bash", 220, 20, ["one", "two"]]);
+});

@@ -57,6 +57,7 @@ import { ChainOutputValidationError, TreeRegistry, outputEntryFromAsyncResult, r
 import { buildStopRecord, evaluateStopCondition } from "../shared/stop-conditions.ts";
 import { createStructuredOutputRuntime, readStructuredOutput } from "../shared/structured-output.ts";
 import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelStep, validateDynamicCollection } from "../shared/dynamic-fanout.ts";
+import { OpenToolCalls } from "../shared/open-tool-calls.ts";
 import { nestedSummaryFromAsyncStatus, writeNestedEvent } from "../shared/nested-events.ts";
 import { isSafeNestedPathId, type NestedPathEntry } from "../shared/nested-path.ts";
 import { recordStop, stoppingAncestor, sweepBackgroundDescendants, type ForegroundControl } from "../shared/stop-control.ts";
@@ -71,7 +72,6 @@ import {
 	nextLongRunningTrigger,
 	recordMutatingFailure,
 	resetMutatingFailureState,
-	resolveCurrentPath,
 	shouldEscalateMutatingFailures,
 	summarizeRecentMutatingFailures,
 } from "../shared/long-running-guard.ts";
@@ -271,6 +271,7 @@ function appendRecentStepOutput(step: RunnerStatusStep, lines: string[]): void {
 
 function resetStepLiveDetail(step: RunnerStatusStep): void {
 	step.backend = "undecided";
+	step.currentToolCallId = undefined;
 	step.currentTool = undefined;
 	step.currentToolArgs = undefined;
 	step.currentToolStartedAt = undefined;
@@ -313,6 +314,7 @@ interface ChildEvent {
 	result?: { usage?: ChildUsage };
 	entry?: { type: string; id?: string; usage?: ChildUsage };
 	toolName?: string;
+	toolCallId?: string;
 	args?: Record<string, unknown>;
 }
 
@@ -1893,9 +1895,13 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		appendControlEvent(event);
 		return true;
 	};
+	const openCalls = new Map<number, OpenToolCalls>();
 	const updateStepModel = (flatIndex: number, model: string | undefined, thinking: string | undefined, now = Date.now()): void => {
 		const step = statusPayload.steps[flatIndex];
 		if (!step) return;
+		const calls = new OpenToolCalls();
+		openCalls.set(flatIndex, calls);
+		calls.publish(step);
 		step.model = model;
 		step.thinking = thinking;
 		statusPayload.lastUpdate = now;
@@ -1906,27 +1912,24 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		if (!step) return;
 		const now = Date.now();
 		statusPayload.currentStep = flatIndex;
+		const calls = openCalls.get(flatIndex)!;
 		if (event.type === "tool_execution_start" && event.toolName) {
 			const mutates = isMutatingTool(event.toolName, event.args);
-			const currentPath = resolveCurrentPath(event.toolName, event.args);
 			step.toolCount = (step.toolCount ?? 0) + 1;
-			step.currentTool = event.toolName;
-			step.currentToolArgs = extractToolArgsPreview(event.args ?? {});
-			step.currentToolStartedAt = now;
-			step.currentPath = currentPath;
-			pendingToolResults[flatIndex] = { tool: event.toolName, path: currentPath, mutates, startedAt: now };
+			const call = calls.start(event.toolCallId, event.toolName, event.args ?? {}, now);
+			calls.publish(step);
+			pendingToolResults[flatIndex] = { tool: event.toolName, path: call.path, mutates, startedAt: now };
 			statusPayload.toolCount = (statusPayload.toolCount ?? 0) + 1;
-			syncTopLevelCurrentTool();
+		} else if (event.type === "tool_execution_update") {
+			calls.update(event.toolCallId);
+			calls.publish(step);
 		} else if (event.type === "tool_execution_end") {
-			if (step.currentTool) {
+			const ended = calls.end(event.toolCallId);
+			if (ended) {
 				step.recentTools ??= [];
-				step.recentTools.push({ tool: step.currentTool, args: step.currentToolArgs || "", endMs: now });
+				step.recentTools.push({ tool: ended.name, args: ended.args, endMs: now });
 			}
-			step.currentTool = undefined;
-			step.currentToolArgs = undefined;
-			step.currentToolStartedAt = undefined;
-			step.currentPath = undefined;
-			syncTopLevelCurrentTool();
+			calls.publish(step);
 		} else if (event.type === "tool_result_end" && event.message) {
 			const toolSnapshot = pendingToolResults[flatIndex];
 			pendingToolResults[flatIndex] = undefined;

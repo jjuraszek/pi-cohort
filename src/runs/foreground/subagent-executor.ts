@@ -1533,7 +1533,7 @@ async function runForegroundParallelTasks(input: ForegroundParallelRunInput): Pr
 			forwardedFlags: input.forwardedFlags,
 			projectTrust: input.projectTrust,
 			onUpdate: (progressUpdate) => {
-				updateForegroundChild(input.foregroundControl, id, { ...progressUpdate.details?.progress?.[0], status: "running" }, progressUpdate.details?.progress?.[0]);
+				updateForegroundChild(input.foregroundControl, id, { status: "running" }, progressUpdate.details?.progress?.[0]);
 				const stepResults = progressUpdate.details?.results || [];
 				const stepProgress = progressUpdate.details?.progress || [];
 				if (input.foregroundControl && stepProgress.length > 0) {
@@ -2056,7 +2056,7 @@ async function runSinglePath(data: ExecutionContextData, deps: CallExecutorDeps)
 	});
 
 	const forwardSingleUpdate = (update: AgentToolResult<Details>) => {
-		updateForegroundChild(foregroundControl, id, { ...update.details?.progress?.[0], status: "running" }, update.details?.progress?.[0]);
+		updateForegroundChild(foregroundControl, id, { status: "running" }, update.details?.progress?.[0]);
 		if (foregroundControl) {
 			const firstProgress = update.details?.progress?.[0];
 			foregroundControl.currentAgent = params.agent;

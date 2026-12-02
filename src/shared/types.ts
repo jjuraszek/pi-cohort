@@ -240,6 +240,8 @@ export interface AgentProgress {
 	lastActivityAt?: number;
 	turnOpen?: boolean;
 	lastProductiveSignalAt?: number;
+	currentToolCallId?: string;
+	inFlightOutput?: { lines: string[]; cut: boolean; partial: boolean };
 	currentTool?: string;
 	currentToolArgs?: string;
 	currentToolStartedAt?: number;
@@ -664,6 +666,7 @@ export interface AsyncStatus {
 		id: string;
 		agent: string;
 		backend?: ChildBackend;
+		currentToolCallId?: string;
 		phase?: string;
 		label?: string;
 		outputName?: string;

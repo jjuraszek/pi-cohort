@@ -3,9 +3,9 @@
 base: fe68005b2ae971ee51909b4fbeb91e4edfafcebb
 verification: env -u PI_CODING_AGENT_DIR npm run test:all
 checks: commands
-iterations: 4
+iterations: 5
 allowance: 10
-returned: 4 | home | 1f38dc445c6510b586186ee443de324eff30d31d
+returned: 5 | home | 02d7f32d60b07ab3dd859a4ae487dbc589ed55a4
 
 | row | status | attempts | evidence |
 |---|---|---|---|
@@ -13,7 +13,7 @@ returned: 4 | home | 1f38dc445c6510b586186ee443de324eff30d31d
 | 2 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 5 passed; id selected one child and only a valid id admitted a question |
 | 3 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 7 passed; all three modes saved mid-run without a bridge request, stop callback or conversation message, and the fixture returned its known result |
 | 4 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/child-check-card.test.ts test/integration/child-check.test.ts; 10 passed; the registered entry type saved mid-run and redrew identical collapsed and expanded lines after a JSON round trip |
-| 5 | open | 0 | |
+| 5 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/child-snapshot.test.ts test/unit/child-check-card.test.ts test/integration/child-check.test.ts; 13 passed; a live foreground check saw the latest of 20 partial results, and the background snapshot read only the selected step and call |
 | 6 | open | 0 | |
 | 7 | open | 0 | |
 | 8 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 4 passed; empty session notified without a call or entry |
@@ -31,3 +31,4 @@ row 10 done | Checking a nested or external child explains why it is unsupported
 row 9 done | Id lookup and completion use this session's child ids and prefer fresh background status, including after a reopen. | Use the disk-only job fixture to check reports against current status without populating the tracker.
 row 3 done | All three check modes saved results in a file-backed session without steering the caller or interrupting the live fixture child. | Reuse the live executor fixture in child-check.test.ts to inspect foreground activity before the child finishes.
 row 4 done | Child checks now draw a formatted transcript card from the saved entry, with the same output when reopened. | Use ChildCheckEntry and the draw fixture in child-check-card.test.ts to verify new snapshot fields without a live child.
+row 5 done | The card shows the selected tool call's timing and output under Observed, separate from the model's assessment, for foreground and background children. | Extend child-snapshot.test.ts to check missing or clipped evidence using its foreground progress and background event-log fixtures.
