@@ -166,7 +166,7 @@ Partial results, both modes: what one `tool_execution_update` carries depends on
 
 | Contract | Tools | Handling |
 |---|---|---|
-| cumulative | the built-in bash tool | the latest event's text replaces the earlier text |
+| cumulative | a tool named `bash`: the built-in, or an extension replacement registered under that name. Child events carry the tool's name and not its source, so the check cannot tell the two apart and treats a replacement as keeping the built-in's contract | the latest event's text replaces the earlier text |
 | incremental | a tool whose contract is documented as extending earlier updates; none is identified at the source bases | each event's text is appended, within the limits below |
 | unknown | every other tool | the latest event's text is kept, and a note says it is the tool's latest partial result and may not be everything the call has printed |
 
