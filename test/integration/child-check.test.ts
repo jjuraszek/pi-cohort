@@ -5,14 +5,16 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, it, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { AsyncStatus, SubagentState } from "../../src/shared/types.ts";
 
 // Pin both run roots before any source module captures their paths.
 const roots = fs.mkdtempSync(path.join(os.tmpdir(), "child-check-roots-"));
-after(() => fs.rmSync(roots, { recursive: true, force: true }));
+// The detached runner can still hold its working directory after writing its result.
+const removeRunnerRoot = (dir: string) => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+after(() => removeRunnerRoot(roots));
 process.env.PI_CODING_AGENT_DIR = path.join(roots, "agent");
 delete process.env.PI_SUBAGENT_BASE_AGENT_DIR;
 process.env.TMPDIR = process.env.TEMP = process.env.TMP = roots;
@@ -343,7 +345,7 @@ for (const mode of ["foreground", "background"] as const) for (const available o
 				resultPath: path.join(root, "result.json"), artifactsDir: root, placeholder: "{previous}", runtime: mock.runtime,
 				steps: [{ agent: "scout", task, completionGuard: false }],
 			}));
-			const preload = path.join(root, "routing.mjs");
+			const preload = path.join(root, "routing#fixture.mjs");
 			fs.writeFileSync(preload, `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
@@ -372,7 +374,7 @@ fs.writeFileSync = (file, ...args) => {
 };
 syncBuiltinESMExports();
 `);
-			const runner = spawn(process.execPath, ["--import", preload, fileURLToPath(new URL("../../src/runs/background/subagent-runner.ts", import.meta.url)), config],
+			const runner = spawn(process.execPath, ["--import", pathToFileURL(preload).href, fileURLToPath(new URL("../../src/runs/background/subagent-runner.ts", import.meta.url)), config],
 				{ cwd: root, stdio: ["ignore", "ignore", "pipe"] });
 			let stderr = "";
 			runner.stderr.on("data", chunk => { stderr += chunk; });
@@ -468,7 +470,7 @@ it("checking live children leaves their results untouched, even when one assessm
 
 for (const mode of ["foreground", "background"] as const) it(`a live ${mode} check reads progress both during and between tools`, async (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "printing-child-"));
-	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	t.after(() => removeRunnerRoot(root));
 	const { ctx, state, pi, check, appendEntry, complete } = setup(t, root);
 	const mock = createMockPi();
 	mock.install();
