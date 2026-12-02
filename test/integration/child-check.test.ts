@@ -175,6 +175,21 @@ it("a child id selects one assessment or answers its question; invalid questions
 	assert.ok(unlabeled.notes.includes("The model reply named no assessment label."));
 });
 
+it("reports a label-only assessment as an error without losing its sibling's assessment", async (t) => {
+	const { state, check, complete, appendEntry } = setup(t);
+	const child = { agent: "worker", backend: "native", state: "running" };
+	state.foregroundControls.set("group", { runId: "group", mode: "parallel", children: new Map([
+		["first-child", { ...child }], ["second-child", { ...child }],
+	]) });
+	complete.mock.mockImplementationOnce(async () => reply("Progressing"));
+	await check();
+	assert.equal(appendEntry.mock.callCount(), 1);
+	assert.deepEqual(appendEntry.mock.calls[0].arguments[1].children.map(({ id, label, text, error }) => [id, label, text, error]), [
+		["first-child", undefined, undefined, "The assessment failed: The model returned a label without an explanation."],
+		["second-child", "Progressing", "It is checking the result.", undefined],
+	]);
+});
+
 it("drops fence delimiters and keeps ordinary list text", async (t) => {
 	const { state, check, complete, appendEntry } = setup(t);
 	state.foregroundControls.set("group", { runId: "group", mode: "single", children: new Map([["live-child", { agent: "worker", backend: "native", state: "running" }]]) });

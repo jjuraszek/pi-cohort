@@ -44,8 +44,10 @@ async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotCh
 		if (question) return { ...child, text: lines };
 		const [first, ...rest] = lines.split("\n");
 		const label = labels.find((value) => value.toLowerCase() === first.trim().toLowerCase());
+		const text = label ? rest.join("\n").trim() : lines;
+		if (!text) throw new Error("The model returned a label without an explanation.");
 		if (!label) child.notes.push("The model reply named no assessment label.");
-		return { ...child, label: label ?? "Evidence insufficient", text: label ? rest.join("\n").trim() : lines };
+		return { ...child, label: label ?? "Evidence insufficient", text };
 	} catch (error) {
 		return { ...child, error: `The assessment failed: ${error instanceof Error ? error.message : String(error)}` };
 	} finally {
