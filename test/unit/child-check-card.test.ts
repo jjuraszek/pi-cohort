@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { initTheme, type CustomEntry, type ExtensionAPI, type ExtensionCommandContext, type Theme } from "@earendil-works/pi-coding-agent";
+import type { ChildCheckEntry, SubagentState } from "../../src/shared/types.ts";
+import { registerChildCheck } from "../../src/slash/child-check.ts";
 import { renderChildCheck } from "../../src/tui/child-check-card.ts";
+import { makeParentSessionCtx } from "../support/helpers.ts";
 
 initTheme("dark", false);
 const child = {
@@ -14,7 +17,7 @@ const child = {
 const entry = { type: "custom" as const, id: "entry", parentId: null, timestamp: new Date(0).toISOString(), customType: "pi-cohort:child-check:v1",
 	data: { checkedAt: 0, children: [child] } };
 const theme = { fg: (_: string, value: string) => value } as Theme;
-function draw(data = entry, expanded = false) {
+function draw(data: CustomEntry<ChildCheckEntry> = entry, expanded = false) {
 	return renderChildCheck(data, { expanded, keyText: () => "", keyHint: () => "" }, theme)!.render(80);
 }
 
@@ -33,6 +36,38 @@ it("redraws a saved child check from JSON without live state or terminal control
 		for (const line of ["1", "earlier", "read plan", "# inspect *this*"]) assert.equal(text.split("\n").includes(line), expanded);
 		assert.equal(/expand.*rest/i.test(text), !expanded);
 	}
+});
+
+it("saves and draws a Markdown-like model reply as literal prose", async (t) => {
+	const reply = ["Progressing", "```", "Backtick body.", "```", "~~~", "Tilde body.", "~~~",
+		"> ```", "> Quoted body.", "> ```", "", ">     Indented body.", "", "# Heading-like text"].join("\n");
+	const prose = ["Backtick body.", "Tilde body.", "> Quoted body.", "", ">     Indented body.", "", "# Heading-like text"];
+	const session = makeParentSessionCtx(process.cwd(), "test", "current");
+	const ctx = { ...session, ui: { setStatus() {} }, modelRegistry: {
+		complete: async () => ({ stopReason: "stop", content: [{ type: "text", text: reply }] }),
+	} };
+	const state = {
+		currentSessionId: session.sessionManager.getSessionId(), asyncJobs: new Map(),
+		foregroundControls: new Map([["run", { runId: "run", mode: "single", children: new Map([[child.id, {
+			agent: child.agent, state: child.state, backend: "native", progress: {
+				task: child.task, currentTool: child.tool, inFlightOutput: { lines: child.output, cut: false, partial: false },
+			},
+		}]]) }]]),
+	};
+	const registerCommand = t.mock.fn<ExtensionAPI["registerCommand"]>();
+	const appendEntry = t.mock.fn<(type: string, data: ChildCheckEntry) => void>();
+	registerChildCheck({ registerCommand, appendEntry } as unknown as ExtensionAPI, state as SubagentState, () => 0);
+	const [, command] = registerCommand.mock.calls[0].arguments;
+	await command.handler(child.id, ctx as unknown as ExtensionCommandContext);
+	const [customType, data] = appendEntry.mock.calls[0].arguments;
+	assert.equal(data.children[0].text, prose.join("\n"));
+
+	const lines = draw({ ...entry, customType, data }, true);
+	const assessment = lines.findIndex(line => stripVTControlCharacters(line).trimEnd() === "Assessment");
+	assert.ok(assessment >= 0, lines.join("\n"));
+	assert.deepEqual(lines.slice(assessment + 2), prose);
+	assert.match(lines.join("\n"), /^# literal\n    still literal\n\*\*five\*\*$/m);
+	assert.ok(lines.includes("# inspect *this*"), lines.join("\n"));
 });
 
 it("caps the fallback preview at three wrapped rows and keeps a failed question under Answer", () => {
