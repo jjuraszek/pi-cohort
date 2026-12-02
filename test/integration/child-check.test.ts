@@ -145,18 +145,18 @@ it("a child id selects one assessment or answers its question; invalid questions
 	const { state, check, complete, appendEntry, notices } = setup(t);
 	const child = { agent: "worker-2", backend: "native", state: "running" };
 	state.foregroundControls.set("group", { runId: "group", mode: "parallel", children: new Map([
-		["abcd1234", { ...child, agent: "work\x1b[2Jer\x07" }], ["abcd4567", child],
-		["ended-child", { ...child, state: "com\x1b[2Jplete" }],
+		["abcd1234", { ...child, agent: "work\x1b[2Jer\x07\none" }], ["abcd4567", child],
+		["ended-child", { ...child, state: "com\x1b[2Jplete\rnow" }],
 	]) });
 	for (const [args, notice] of [["is it stuck", /question needs a child id/i], ["what is it doing", /question needs a child id/i],
 		["is", /too short/i], ["abcd why?", /ambiguous/i]] as const) {
 		await check(args);
 		const [reason, ...listed] = notices.at(-1)!.split("\n");
 		assert.match(reason, notice);
-		assert.deepEqual(listed, ["abcd12 worker", "abcd45 worker-2"]);
+		assert.deepEqual(listed, ["abcd12 worker one", "abcd45 worker-2"]);
 	}
 	await check("ended-child");
-	assert.match(notices.at(-1)!, /This child is complete\./);
+	assert.equal(notices.at(-1), "This child is complete now. The command reports on running children.");
 	assert.equal(complete.mock.callCount(), 0);
 	await check("abcd1234");
 	const assessment = appendEntry.mock.calls[0].arguments[1];
@@ -193,10 +193,10 @@ it("completions clean display fields without changing the child lookup value", a
 	const { state, check, completions, appendEntry } = setup(t);
 	const id = "abcd\x07ef-child";
 	state.foregroundControls.set("group", { runId: "group", mode: "single", children: new Map([
-		[id, { agent: "writer\x1b[2J-2", label: "docs\x07 (v2)", backend: "native", state: "running" }],
+		[id, { agent: "writer\x1b[2J\r2", label: "docs\x07\r\nabcdef reviewer", backend: "native", state: "running" }],
 	]) });
 	const value = "abcd\x07e";
-	assert.deepEqual(completions(""), [{ value, label: "abcde writer-2 - docs (v2)" }]);
+	assert.deepEqual(completions(""), [{ value, label: "abcde writer 2 - docs abcdef reviewer" }]);
 	await check(value);
 	assert.equal(appendEntry.mock.calls[0].arguments[1].children[0].id, id);
 });

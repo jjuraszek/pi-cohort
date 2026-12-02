@@ -8,8 +8,8 @@ import { isInspectable, listCheckTargets, noteChildEnd, snapshotChild } from "..
 const labels = ["Progressing", "Stuck", "Repeating", "Evidence insufficient"] as const;
 
 function displayChild(prefix: string, agent: string, label?: string): string {
-	const displayLabel = label && stripTerminalControls(label);
-	return `${stripTerminalControls(prefix)} ${stripTerminalControls(agent)}${displayLabel ? ` - ${displayLabel}` : ""}`;
+	const displayLabel = label && stripTerminalControls(label, "space");
+	return `${stripTerminalControls(prefix, "space")} ${stripTerminalControls(agent, "space")}${displayLabel ? ` - ${displayLabel}` : ""}`;
 }
 
 function isFenceDelimiter(line: string): boolean {
@@ -87,7 +87,7 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 				const child = matches[0];
 				if (!isInspectable(child)) {
 					const notice = child.mode === "nested" ? "Nested children are not supported."
-						: child.state !== "running" ? `This child is ${stripTerminalControls(child.state)}. The command reports on running children.`
+						: child.state !== "running" ? `This child is ${stripTerminalControls(child.state, "space")}. The command reports on running children.`
 						: child.backend === "external" ? "Children on an external backend are not supported."
 						: "This child is still being routed to a backend. Try again.";
 					ctx.ui.notify(notice, "info"); return;
