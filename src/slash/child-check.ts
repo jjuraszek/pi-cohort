@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import type { SubagentState } from "../shared/types.ts";
 import { uniqueStopPrefix } from "../runs/background/run-id-resolver.ts";
 import { isInspectable, listCheckTargets, snapshotChild } from "../runs/shared/child-snapshot.ts";
@@ -47,7 +48,7 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			});
 		},
 		handler: async (args, ctx) => {
-			const session = ctx.sessionManager.getSessionId();
+			const session = resolveCurrentSessionId(ctx.sessionManager);
 			const started = generation();
 			const live = () => generation() === started && session === state.currentSessionId;
 			if (!live()) return;

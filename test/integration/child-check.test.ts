@@ -7,19 +7,21 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { updateBackgroundStopInventory } from "../../src/runs/background/run-id-resolver.ts";
 import { ASYNC_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
 import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
-import { makeParentSessionCtx } from "../support/helpers.ts";
+import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
+import { createEventBus, createMockPi, makeAgent, makeMinimalCtx, makeParentSessionCtx } from "../support/helpers.ts";
 
-function setup(t: TestContext) {
+function setup(t: TestContext, cwd = process.cwd()) {
 	const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 	const appendEntry = t.mock.fn();
 	const pi = {
 		registerCommand(name: string, command: Parameters<ExtensionAPI["registerCommand"]>[1]) { commands.set(name, command); },
-		appendEntry,
+		appendEntry, events: createEventBus(), sendMessage: t.mock.fn(), sendUserMessage: t.mock.fn(),
 	};
-	const session = makeParentSessionCtx(process.cwd(), "test", "current");
+	const session = makeParentSessionCtx(cwd, "test", "current");
 	const state = {
 		baseCwd: session.cwd, currentSessionId: session.sessionManager.getSessionId(),
 		foregroundControls: new Map(), asyncJobs: new Map(), retainedNestedRoutes: new Map(),
+		grandTotal: { mainCost: 0, syncCostByRun: new Map(), asyncCostByJob: new Map(), externalCostBySource: new Map() },
 	};
 	registerSlashCommands(pi as ExtensionAPI, state as SubagentState);
 	const check = commands.get("child-check");
@@ -31,7 +33,7 @@ function setup(t: TestContext) {
 		ui: { notify: (message: string) => notices.push(message), setStatus() {} },
 		modelRegistry: { ...session.modelRegistry, complete },
 	};
-	return { state, notices, complete, appendEntry, completions: (prefix: string) => check.getArgumentCompletions?.(prefix), check: (args = "") => check.handler(args, ctx as Parameters<typeof check.handler>[1]) };
+	return { state, ctx, pi, notices, complete, appendEntry, completions: (prefix: string) => check.getArgumentCompletions?.(prefix), check: (args = "") => check.handler(args, ctx as Parameters<typeof check.handler>[1]) };
 }
 
 it("bare /child-check notifies without calling the model or saving a card in an empty session", async (t) => {
@@ -90,6 +92,49 @@ it("completion and id resolution use fresh status from this session, even before
 	assert.equal(complete.mock.callCount(), 0);
 	await check("aaaa12-l");
 	assert.equal(complete.mock.callCount(), 1);
+});
+
+it("checking a live child in a saved session leaves the caller and the child's result untouched", async (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "live-check-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const { ctx, state, pi, check, appendEntry } = setup(t, root);
+	ctx.sessionManager.getSessionFile = () => path.join(root, "parent.jsonl");
+	const mock = createMockPi();
+	mock.install();
+	t.after(() => mock.uninstall());
+	mock.onCall({ delay: 500, output: "The fixture finished normally." });
+	const executor = createSubagentExecutor({
+		captureRuntime: mock.captureRuntime, state: state as SubagentState,
+		pi: { events: pi.events, getSessionName: () => undefined },
+		resolveConfig: () => ({ control: { enabled: false } }), tempArtifactsDir: root, getSubagentSessionRoot: () => root,
+		expandTilde: value => value, discoverAgents: () => ({ agents: [makeAgent("scout", { completionGuard: false })] }),
+	});
+	const controller = new AbortController();
+	const pending = executor.execute("live-check", { agent: "scout", task: "Return the fixture result", async: false }, controller.signal, undefined,
+		{ ...makeMinimalCtx(root), sessionManager: ctx.sessionManager });
+	try {
+		const deadline = Date.now() + 5000;
+		while (!mock.callCount() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+		assert.equal(mock.callCount(), 1);
+		const [control] = state.foregroundControls.values();
+		const [[id, child]] = control.children;
+		const interruptChild = t.mock.method(child, "interrupt");
+		const interruptRun = t.mock.method(control, "interrupt");
+		const requests = t.mock.fn();
+		pi.events.on("subagent:slash:request", requests);
+		for (const args of ["", id, `${id} Is it working?`]) {
+			await check(args);
+			assert.equal(child.state, "running");
+		}
+		assert.equal(appendEntry.mock.callCount(), 3, "all three checks saved results mid-run");
+		for (const spy of [interruptChild, interruptRun, requests, pi.sendMessage, pi.sendUserMessage]) assert.equal(spy.mock.callCount(), 0);
+		const result = await pending;
+		assert.equal(result.details.results[0].finalOutput, "The fixture finished normally.");
+		assert.equal(result.details.results[0].exitCode, 0);
+	} finally {
+		controller.abort();
+		await pending;
+	}
 });
 
 for (const mode of ["foreground", "background", "both"]) {
