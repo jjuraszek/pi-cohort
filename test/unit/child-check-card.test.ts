@@ -27,6 +27,7 @@ it("redraws a saved child check from JSON without live state or terminal control
 		assert.match(text, /^\*\*scout\*\* abcdef-full$/m);
 		assert.match(text, /^Observed$[\s\S]*foreground child, running[\s\S]*bash[\s\S]*1\.2s[\s\S]*100ms before the check/im);
 		assert.match(text, /# literal\n    still literal\n\*\*five\*\*/);
+		if (expanded) assert.match(text, /Observed[\s\S]*recently printed this\.\nearlier[\s\S]*bash call had printed this so far\.\n1/);
 		assert.match(text, /^Assessment$[\s\S]*Progressing\.[\s\S]*# literal model text\n>     still not code/m);
 		assert.doesNotMatch(text, /```/);
 		for (const line of ["1", "earlier", "read plan", "# inspect *this*"]) assert.equal(text.split("\n").includes(line), expanded);

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ASYNC_DIR, LEGACY_ASYNC_DIR, type AgentProgress, type AsyncStatus, type ChildBackend, type SubagentState } from "../../shared/types.ts";
+import { extractTextFromContent } from "../../shared/utils.ts";
 import { winningAsyncRunEntries } from "../background/async-resume.ts";
 import { retainedOutput } from "./open-tool-calls.ts";
 import { listStopTargets } from "../background/run-id-resolver.ts";
@@ -46,29 +47,46 @@ export function isInspectable(target: CheckTarget): target is DirectTarget {
 	return target.mode !== "nested" && target.backend === "native" && target.state === "running";
 }
 
-function readToolOutput(log: NonNullable<CheckTarget["log"]>, tool: string, callId: string, notes: string[]) {
+function readEventWindow(dir: string, window: "head" | "tail", notes: string[]) {
 	let fd: number | undefined;
 	try {
-		fd = fs.openSync(path.join(log.dir, "events.jsonl"), "r");
+		fd = fs.openSync(path.join(dir, "events.jsonl"), "r");
 		const size = fs.fstatSync(fd).size;
-		const offset = Math.max(0, size - 512 * 1024);
-		const bytes = Buffer.alloc(size - offset);
+		const offset = window === "head" ? 0 : Math.max(0, size - 512 * 1024);
+		const bytes = Buffer.alloc(window === "head" ? Math.min(size, 256 * 1024) : size - offset);
 		const count = fs.readSync(fd, bytes, 0, bytes.length, offset);
-		const lines = bytes.toString("utf8", 0, count).split("\n");
-		// The window can start in a UTF-8 character or an incomplete JSON record.
-		for (let i = lines.length - 1; i >= 0; i--) {
-			let event;
-			try { event = JSON.parse(lines[i]); } catch { continue; }
-			if (event?.subagentStepIndex !== log.index || event.toolCallId !== callId) continue;
-			if (event.type === "tool_execution_start") break;
-			if (event.type === "tool_execution_update") return retainedOutput(tool, event.partialResult);
-		}
-		notes.push("No update for the in-flight call was found in the event log window.");
+		return bytes.toString("utf8", 0, count).split("\n");
 	} catch {
-		notes.push("The event log could not be read.");
+		if (!notes.includes("The event log could not be read.")) notes.push("The event log could not be read.");
+		return [];
 	} finally {
 		if (fd !== undefined) fs.closeSync(fd);
 	}
+}
+
+function* stepEvents(log: NonNullable<CheckTarget["log"]>, window: "head" | "tail", notes: string[]) {
+	const lines = readEventWindow(log.dir, window, notes);
+	for (const line of window === "head" ? lines : lines.reverse()) {
+		let event;
+		try { event = JSON.parse(line); } catch { continue; }
+		if (event?.subagentStepIndex === log.index) yield event;
+	}
+}
+
+function readToolOutput(log: NonNullable<CheckTarget["log"]>, tool: string, callId: string, notes: string[]) {
+	for (const event of stepEvents(log, "tail", notes)) {
+		if (event.toolCallId !== callId) continue;
+		if (event.type === "tool_execution_start") break;
+		if (event.type === "tool_execution_update") return retainedOutput(tool, event.partialResult);
+	}
+	notes.push("No update for the in-flight call was found in the event log window.");
+}
+
+function readTask(log: NonNullable<CheckTarget["log"]>, notes: string[]) {
+	for (const event of stepEvents(log, "head", notes)) {
+		if (event.type === "message_end" && event.message?.role === "user") return extractTextFromContent(event.message.content);
+	}
+	notes.push("The assigned task was not recorded on the step or found in the first event log window.");
 }
 
 export function snapshotChild({ id, agent, mode, state, progress, log }: DirectTarget, checkedAt: number, idPrefix: string) {
@@ -79,7 +97,7 @@ export function snapshotChild({ id, agent, mode, state, progress, log }: DirectT
 		: progress && "inFlightOutput" in progress ? progress.inFlightOutput : undefined;
 	if (output?.cut) notes.push("Earlier output was cut.");
 	if (output?.partial) notes.push("This is the tool's latest partial result and may not be everything the call has printed.");
-	return { id, idPrefix, agent, mode, state, task: progress && "task" in progress ? progress.task : undefined,
+	return { id, idPrefix, agent, mode, state, task: progress?.task ?? (log ? readTask(log, notes) : undefined),
 		tool: progress?.currentTool, toolRunningMs: progress?.currentToolStartedAt === undefined ? undefined : checkedAt - progress.currentToolStartedAt,
 		idleMs: progress?.lastActivityAt === undefined ? undefined : checkedAt - progress.lastActivityAt,
 		recentTools: progress?.recentTools?.map(({ tool, args }) => `${tool} ${args}`) ?? [], recentOutput: [...progress?.recentOutput ?? []],

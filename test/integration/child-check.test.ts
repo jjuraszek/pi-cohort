@@ -7,7 +7,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/pi-args.ts";
 import { updateBackgroundStopInventory } from "../../src/runs/background/run-id-resolver.ts";
-import { ASYNC_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
+import { ASYNC_DIR, RESULTS_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
 import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
 import { createEventBus, createMockPi, events, makeAgent, makeMinimalCtx, makeParentSessionCtx } from "../support/helpers.ts";
@@ -155,17 +155,18 @@ it("checking a live child in a saved session leaves the caller and the child's r
 	}
 });
 
-it("a live check sees cumulative output without a progress callback for each partial result", async (t) => {
+for (const mode of ["foreground", "background"] as const) it(`a live ${mode} check reads progress both during and between tools`, async (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "printing-child-"));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-	const { ctx, state, pi, check, appendEntry } = setup(t, root);
+	const { ctx, state, pi, check, appendEntry, complete } = setup(t, root);
 	const mock = createMockPi();
 	mock.install();
 	t.after(() => mock.uninstall());
 	const updates = Array.from({ length: 20 }, (_, i) => ({ type: "tool_execution_update", toolCallId: "A", toolName: "bash", partialResult: { content: [{ type: "text", text: `Progress: ${i + 1}` }] } }));
 	mock.onCall({ steps: [
 		{ jsonl: [{ ...events.toolStart("bash"), toolCallId: "A" }, ...updates] },
-		{ delay: 2000, jsonl: [{ ...events.toolEnd("bash"), toolCallId: "A" }, events.assistantMessage("Finished")] },
+		{ delay: 2000, jsonl: [{ ...events.toolEnd("bash"), toolCallId: "A" }, events.toolResult("bash", "Progress: 20")] },
+		{ delay: 750, jsonl: [events.assistantMessage("Finished")] },
 	] });
 	const executor = createSubagentExecutor({ captureRuntime: mock.captureRuntime, state: state as SubagentState,
 		pi: { events: pi.events, getSessionName: () => undefined }, resolveConfig: () => ({ control: { enabled: false } }),
@@ -175,15 +176,43 @@ it("a live check sees cumulative output without a progress callback for each par
 	const controller = new AbortController();
 	let published = 0;
 	let midRun: Promise<void> | undefined;
-	const result = await executor.execute("printing-child", { agent: "scout", task: "Print progress", async: false }, controller.signal, update => {
-		const output = update.details?.progress?.[0]?.inFlightOutput;
-		if (output) published++;
-		if (!midRun && output?.lines.includes("Progress: 20")) midRun = check();
+	let between: Promise<void> | undefined;
+	const result = await executor.execute("printing-child", { agent: "scout", task: "Print progress", async: mode === "background" }, controller.signal, update => {
+		const progress = update.details?.progress?.[0];
+		if (progress?.inFlightOutput) published++;
+		if (!midRun && progress?.inFlightOutput?.lines.includes("Progress: 20")) midRun = check();
+		if (!between && progress?.recentOutput.includes("Progress: 20")) between = check();
 	}, { ...makeMinimalCtx(root), sessionManager: ctx.sessionManager });
-	await midRun;
-	assert.equal(result.details.results[0].exitCode, 0);
-	assert.ok(published > 0 && published < updates.length, `published ${published} partial results`);
-	assert.deepEqual(appendEntry.mock.calls[0].arguments[1].children[0].output, ["Progress: 20"]);
+	if (mode === "foreground") {
+		await Promise.all([midRun, between]);
+		assert.equal(result.details.results[0].exitCode, 0);
+		assert.ok(published > 0 && published < updates.length, `published ${published} partial results`);
+	} else {
+		const id = result.details.asyncId;
+		assert.ok(id, result.content[0]?.text);
+		const dir = path.join(ASYNC_DIR, id);
+		const end = path.join(RESULTS_DIR, `${id}.json`);
+		const deadline = Date.now() + 20000;
+		while (!fs.existsSync(end) && Date.now() < deadline) {
+			const status: AsyncStatus = JSON.parse(fs.readFileSync(path.join(dir, "status.json"), "utf8"));
+			const step = status.steps![0];
+			if (!midRun && step.currentTool && fs.readFileSync(path.join(dir, "events.jsonl"), "utf8").includes("Progress: 20")) await (midRun = check());
+			if (!between && step.recentOutput?.includes("Progress: 20")) await (between = check());
+			await new Promise(resolve => setTimeout(resolve, 20));
+		}
+		assert.equal(JSON.parse(fs.readFileSync(end, "utf8")).results[0].output, "Finished");
+	}
+	assert.equal(appendEntry.mock.callCount(), 2);
+	for (const [i, active] of [true, false].entries()) {
+		const child = appendEntry.mock.calls[i].arguments[1].children[0];
+		assert.equal(child.mode, mode);
+		assert.match(child.task, /Print progress/);
+		assert.deepEqual(active ? child.output : child.recentOutput, ["Progress: 20"]);
+		const prompt = complete.mock.calls[i].arguments[1].messages[0].content;
+		for (const fact of [child.id, child.agent, child.task, "Progress: 20", ...child.recentTools]) assert.ok(prompt.includes(fact), fact);
+		assert.match(prompt, active ? /Its bash call had run for/ : /No tool call was in flight/);
+		if (!active) assert.match(child.recentTools.join("\n"), /bash/);
+	}
 });
 
 for (const mode of ["foreground", "background", "both"]) {

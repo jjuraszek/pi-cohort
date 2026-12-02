@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
 import { getMarkdownTheme, type EntryRenderer } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { formatDuration } from "../shared/formatters.ts";
+import { formatChildObservations } from "../shared/formatters.ts";
 import type { ChildCheckEntry } from "../shared/types.ts";
 
 function clean(value: string): string {
@@ -27,19 +27,12 @@ export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expand
 		const text = clean(value);
 		card.addChild({ invalidate() {}, render: width => wrapTextWithAnsi(text, width).map(line => dim ? theme.fg("dim", line) : line) });
 	};
-	const time = new Date(data.checkedAt);
 	for (const [index, child] of data.children.entries()) {
 		if (index) card.addChild(new Spacer(1));
 		markdown(`# ${inline(child.agent)} ${inline(child.idPrefix)}`);
 		section("Observed");
-		const mode = child.mode === "foreground" ? "Foreground" : "Background";
 		const tool = inline(child.tool ?? "");
-		markdown([
-			`Checked on ${time.toLocaleDateString()} at ${time.toLocaleTimeString()}. ${mode} child, ${inline(child.state)} at that time.`,
-			!tool ? "No tool call was in flight." : child.toolRunningMs === undefined ? `Its ${tool} call had no recorded start time.` : `Its ${tool} call had run for ${formatDuration(child.toolRunningMs)}.`,
-			child.idleMs === undefined ? "The time of the last activity is not recorded." : `Last activity was ${formatDuration(child.idleMs)} before the check.`,
-			...child.notes.map(inline),
-		].join(" "));
+		markdown(inline(formatChildObservations(child, data.checkedAt)));
 		for (const [lines, introduction] of [
 			[child.recentOutput, "The child had recently printed this."],
 			[child.output, `The ${tool} call had printed this so far.`],

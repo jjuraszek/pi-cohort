@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { formatChildObservations } from "../shared/formatters.ts";
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import { CHILD_CHECK_ENTRY, type ChildCheckEntry, type SubagentState } from "../shared/types.ts";
 import { uniqueStopPrefix } from "../runs/background/run-id-resolver.ts";
@@ -9,11 +10,10 @@ const labels = ["Progressing", "Stuck", "Repeating", "Evidence insufficient"] as
 async function assess(ctx: ExtensionContext, child: ReturnType<typeof snapshotChild>, checkedAt: number, question?: string): Promise<ChildCheckEntry["children"][number]> {
 	if (!ctx.model) return { ...child, error: "No model is selected." };
 	const content = [
-		`Child: ${child.agent} ${child.id}`, `Mode: ${child.mode}`, `State: ${child.state}`,
-		`Task: ${child.task ?? "not recorded"}`, `Current tool: ${child.tool ?? "none"}`,
-		`Tool running time (ms): ${child.toolRunningMs ?? "unknown"}`, `Time since last activity (ms): ${child.idleMs ?? "unknown"}`,
+		`Child: ${child.agent} ${child.id}`, `Task: ${child.task ?? "not recorded"}`,
+		`Observed: ${formatChildObservations(child, checkedAt)}`,
 		`Recent tools:\n${child.recentTools.join("\n")}`, `Recent output:\n${child.recentOutput.join("\n")}`,
-		`Current tool output:\n${child.output.join("\n")}`, ...child.notes, ...(question ? [`Question: ${question}`] : []),
+		`Current tool output:\n${child.output.join("\n")}`, ...(question ? [`Question: ${question}`] : []),
 	].join("\n");
 	const signal = AbortSignal.timeout(60_000);
 	try {

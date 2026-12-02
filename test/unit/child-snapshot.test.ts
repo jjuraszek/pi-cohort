@@ -38,8 +38,10 @@ it("reads the selected step and call from status and the tail even when its star
 	const step = { id: "abcdefg", agent: "worker", backend: "native", status: "running", currentTool: "bash", currentToolCallId: "A", currentToolStartedAt: 100, lastActivityAt: 300 };
 	fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ runId: "job", sessionId: "parent", steps: [{}, step] }));
 	const update = (index: number, id: string, text: string) => ({ type: "tool_execution_update", subagentStepIndex: index, toolCallId: id, partialResult: partial(text) });
-	fs.writeFileSync(path.join(dir, "events.jsonl"), [{ type: "tool_execution_start", subagentStepIndex: 1, toolCallId: "A" }, { text: "x".repeat(600000) }, update(1, "A", "earlier"), update(1, "A", "one\ntwo"), update(1, "ended", "wrong call"), update(0, "A", "wrong step")].map(e => JSON.stringify(e)).join("\n") + "\n");
+	const taskEvent = (index: number, text: string) => ({ type: "message_end", subagentStepIndex: index, message: { role: "user", ...partial(text) } });
+	fs.writeFileSync(path.join(dir, "events.jsonl"), [taskEvent(0, "Other task"), taskEvent(1, "First assigned task"), taskEvent(1, "Later message"), { type: "tool_execution_start", subagentStepIndex: 1, toolCallId: "A" }, { text: "x".repeat(600000) }, update(1, "A", "earlier"), update(1, "A", "one\ntwo"), update(1, "ended", "wrong call"), update(0, "A", "wrong step")].map(e => JSON.stringify(e)).join("\n") + "\n");
 	const [target] = listCheckTargets(state).filter(isInspectable);
 	const child = snapshotChild(target, 320, "abcdef");
+	assert.equal(child.task, "First assigned task");
 	assert.deepEqual([child.agent, child.state, child.mode, child.tool, child.toolRunningMs, child.idleMs, child.output], ["worker", "running", "background", "bash", 220, 20, ["one", "two"]]);
 });

@@ -3,9 +3,9 @@
 base: fe68005b2ae971ee51909b4fbeb91e4edfafcebb
 verification: env -u PI_CODING_AGENT_DIR npm run test:all
 checks: commands
-iterations: 5
+iterations: 6
 allowance: 10
-returned: 5 | home | 02d7f32d60b07ab3dd859a4ae487dbc589ed55a4
+returned: 6 | home | 6331f03cd7696feb798d4f9ecf8bf1d23e2ae772
 
 | row | status | attempts | evidence |
 |---|---|---|---|
@@ -14,7 +14,7 @@ returned: 5 | home | 02d7f32d60b07ab3dd859a4ae487dbc589ed55a4
 | 3 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 7 passed; all three modes saved mid-run without a bridge request, stop callback or conversation message, and the fixture returned its known result |
 | 4 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/child-check-card.test.ts test/integration/child-check.test.ts; 10 passed; the registered entry type saved mid-run and redrew identical collapsed and expanded lines after a JSON round trip |
 | 5 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/child-snapshot.test.ts test/unit/child-check-card.test.ts test/integration/child-check.test.ts; 13 passed; a live foreground check saw the latest of 20 partial results, and the background snapshot read only the selected step and call |
-| 6 | open | 0 | |
+| 6 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts test/unit/child-snapshot.test.ts test/unit/child-check-card.test.ts; 14 passed; foreground and background checks included the task and progress output during a tool call and after it ended |
 | 7 | open | 0 | |
 | 8 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 4 passed; empty session notified without a call or entry |
 | 9 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 6 passed; completion and id resolution used fresh session-owned steps, not cached state |
@@ -32,3 +32,4 @@ row 9 done | Id lookup and completion use this session's child ids and prefer fr
 row 3 done | All three check modes saved results in a file-backed session without steering the caller or interrupting the live fixture child. | Reuse the live executor fixture in child-check.test.ts to inspect foreground activity before the child finishes.
 row 4 done | Child checks now draw a formatted transcript card from the saved entry, with the same output when reopened. | Use ChildCheckEntry and the draw fixture in child-check-card.test.ts to verify new snapshot fields without a live child.
 row 5 done | The card shows the selected tool call's timing and output under Observed, separate from the model's assessment, for foreground and background children. | Extend child-snapshot.test.ts to check missing or clipped evidence using its foreground progress and background event-log fixtures.
+row 6 done | Foreground and background checks give the model the assigned task, recent activity and the same observations the card shows, even between tool calls. | Use formatChildObservations to show new snapshot notes in both the card and the model input.

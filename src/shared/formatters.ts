@@ -4,7 +4,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Usage, SingleResult, ChainTaskOutputEntry, StopRecord } from "./types.ts";
+import type { Usage, SingleResult, ChainTaskOutputEntry, ChildCheckEntry, StopRecord } from "./types.ts";
 import { formatStopCondition } from "../runs/shared/stop-conditions.ts";
 import type { ChainStep } from "./settings.ts";
 import { isDynamicParallelStep, isParallelStep } from "./settings.ts";
@@ -51,6 +51,17 @@ export function formatDuration(ms: number): string {
 	if (ms < 1000) return `${ms}ms`;
 	if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
 	return `${Math.floor(ms / 60000)}m${Math.floor((ms % 60000) / 1000)}s`;
+}
+
+export function formatChildObservations(child: ChildCheckEntry["children"][number], checkedAt: number): string {
+	const time = new Date(checkedAt);
+	const mode = child.mode === "foreground" ? "Foreground" : "Background";
+	return [
+		`Checked on ${time.toLocaleDateString()} at ${time.toLocaleTimeString()}. ${mode} child, ${child.state} at that time.`,
+		!child.tool ? "No tool call was in flight." : child.toolRunningMs === undefined ? `Its ${child.tool} call had no recorded start time.` : `Its ${child.tool} call had run for ${formatDuration(child.toolRunningMs)}.`,
+		child.idleMs === undefined ? "The time of the last activity is not recorded." : `Last activity was ${formatDuration(child.idleMs)} before the check.`,
+		...child.notes,
+	].join(" ");
 }
 
 export function formatInterruptedCleanup(results: readonly Pick<SingleResult, "agent" | "interrupted" | "error">[]): string {

@@ -666,6 +666,7 @@ export interface AsyncStatus {
 		id: string;
 		agent: string;
 		backend?: ChildBackend;
+		task?: string;
 		currentToolCallId?: string;
 		phase?: string;
 		label?: string;
