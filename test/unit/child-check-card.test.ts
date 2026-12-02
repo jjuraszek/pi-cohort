@@ -76,13 +76,22 @@ it("saves and draws a Markdown-like model reply as literal prose", async (t) => 
 
 it("fits wide output to a narrow card and restores it when the card widens", () => {
 	const wide = "\u754c";
-	const data = { ...entry, data: { ...entry.data, children: [{ ...child, recentOutput: [], output: [wide] }] } };
+	const agent = "\u5c71", answer = "\u6d77";
+	const dim = (text: string) => `\x1b[2m${text}\x1b[22m`;
+	const styledTheme = { fg: (_: string, text: string) => dim(text) } as Theme;
+	const data = { ...entry, data: { ...entry.data, question: "Status", children: [{ ...child, agent, text: answer, recentOutput: [], output: [wide] }] } };
 	for (const expanded of [false, true]) {
-		const card = renderChildCheck(data, { expanded, keyText: () => "", keyHint: () => "" }, theme)!;
+		const card = renderChildCheck(data, { expanded, keyText: () => "", keyHint: () => "" }, styledTheme)!;
 		for (const width of [1, 0, 2]) {
 			const lines = card.render(width);
 			assert.ok(lines.every(line => visibleWidth(line) <= width), `row exceeds ${width} cells (expanded: ${expanded})`);
-			if (width > 0) assert.ok(lines.includes(width === 1 ? "?" : wide));
+			const plain = lines.map(stripVTControlCharacters);
+			if (width === 1) assert.equal(plain.filter(line => line === "?").length, 3);
+			if (width === 2) {
+				assert.ok(plain.includes(agent));
+				assert.ok(lines.includes(answer));
+				assert.ok(lines.includes(dim(wide)));
+			}
 		}
 	}
 });

@@ -16,14 +16,13 @@ function wrapLiteral(text: string, width: number): string[] {
 		let row = "";
 		let columns = 0;
 		for (const { segment } of graphemes.segment(line)) {
-			const size = visibleWidth(segment);
-			const cells = size > width ? 1 : size;
+			const cells = Math.min(visibleWidth(segment), width);
 			if (columns + cells > width) {
 				rows.push(row);
 				row = "";
 				columns = 0;
 			}
-			row += size > width ? "?" : segment;
+			row += segment;
 			columns += cells;
 		}
 		rows.push(row);
@@ -33,7 +32,9 @@ function wrapLiteral(text: string, width: number): string[] {
 
 class ChildCheckCard extends Container {
 	render(width: number): string[] {
-		return width > 0 ? super.render(width) : [];
+		if (width <= 0) return [];
+		// The children already wrap; a grapheme wider than the card occupies its own row.
+		return super.render(width).map(line => visibleWidth(line) > width ? "?" : line);
 	}
 }
 
