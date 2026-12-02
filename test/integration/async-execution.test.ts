@@ -3530,6 +3530,42 @@ ${mockScript}`);
 		assert.match(chainResult.content[0]?.text ?? "", /cwd does not exist/);
 	});
 
+	it("returns a tool error without spawning when the model's provider has no credential", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
+		const availableModels = [{ provider: "anthropic", id: "claude-sonnet-4", fullId: "anthropic/claude-sonnet-4" }];
+		const artifactConfig = { enabled: false, includeInput: false, includeOutput: false, includeJsonl: false, includeMetadata: false, cleanupDays: 7 };
+		const ctx = { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1", uncredentialedProviders: ["openai-codex"] };
+
+		const singleResult = executeAsyncSingle(`async-no-credential-${Date.now().toString(36)}`, {
+			agent: "worker",
+			task: "Do work",
+			agentConfig: makeAgent("worker"),
+			modelOverride: "openai-codex/gpt-6.2-sol:low",
+			availableModels,
+			ctx,
+			artifactConfig,
+			shareEnabled: false,
+			sessionRoot: path.join(tempDir, "sessions"),
+			maxSubagentDepth: 2,
+		});
+
+		assert.equal(singleResult.isError, true);
+		assert.match(singleResult.content[0]?.text ?? "", /Model openai-codex\/gpt-6\.2-sol has no usable credential/);
+
+		const chainResult = executeAsyncChain(`async-no-credential-chain-${Date.now().toString(36)}`, {
+			chain: [{ agent: "worker", task: "Do work", model: "openai-codex/gpt-6.2-sol" }],
+			agents: [makeAgent("worker")],
+			availableModels,
+			ctx,
+			artifactConfig,
+			shareEnabled: false,
+			sessionRoot: path.join(tempDir, "sessions"),
+			maxSubagentDepth: 2,
+		});
+
+		assert.equal(chainResult.isError, true);
+		assert.match(chainResult.content[0]?.text ?? "", /Model openai-codex\/gpt-6\.2-sol has no usable credential/);
+	});
+
 	it("returns a tool error when the async runner process cannot spawn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
 		const runtime = { ...mockPi.runtime, nodeExecPath: path.join(tempDir, "missing-node") };
 		{

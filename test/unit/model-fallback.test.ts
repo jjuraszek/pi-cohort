@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	buildModelCandidates,
+	dropUncredentialedModels,
 	isRetryableModelFailure,
+	listUncredentialedProviders,
 	resolveModelCandidate,
 } from "../../src/runs/shared/model-fallback.ts";
 
@@ -60,6 +62,54 @@ describe("model fallback helpers", () => {
 			buildModelCandidates("gpt-5-mini", ["gpt-5-mini", "anthropic/claude-sonnet-4"], ambiguous, "github-copilot"),
 			["github-copilot/gpt-5-mini", "anthropic/claude-sonnet-4"],
 		);
+	});
+
+	it("lists providers the registry knows but holds no credential for", () => {
+		const registry = {
+			getAll: () => [{ provider: "anthropic" }, { provider: "openai-codex" }, { provider: "openai-codex" }],
+			getAvailable: () => [{ provider: "anthropic" }],
+		};
+		assert.deepEqual(listUncredentialedProviders(registry), ["openai-codex"]);
+	});
+
+	it("fails a model whose provider has no credential", () => {
+		assert.deepEqual(dropUncredentialedModels(["openai-codex/gpt-6.2-sol:low"], ["openai-codex"], availableModels), {
+			candidates: [],
+			error: "Model openai-codex/gpt-6.2-sol has no usable credential",
+		});
+	});
+
+	it("names every candidate when none has a credential", () => {
+		assert.equal(
+			dropUncredentialedModels(["openai-codex/gpt-6.2-sol", "google/gemini-3"], ["openai-codex", "google"], availableModels).error,
+			"Models openai-codex/gpt-6.2-sol, google/gemini-3 have no usable credential",
+		);
+	});
+
+	it("skips an uncredentialed candidate when a fallback has one", () => {
+		assert.deepEqual(dropUncredentialedModels(["openai-codex/gpt-6.2-sol", "anthropic/claude-sonnet-4:high"], ["openai-codex"], availableModels), {
+			candidates: ["anthropic/claude-sonnet-4:high"],
+		});
+	});
+
+	it("leaves a provider the parent does not know to the child", () => {
+		assert.deepEqual(dropUncredentialedModels(["child-only/model-x"], ["openai-codex"], availableModels), {
+			candidates: ["child-only/model-x"],
+		});
+	});
+
+	it("accepts a slashed id the registry serves from a credentialed provider", () => {
+		const withSlashedId = [...availableModels, { provider: "nebius", id: "zai-org/GLM-5.1-FP8", fullId: "nebius/zai-org/GLM-5.1-FP8" }];
+		assert.deepEqual(
+			dropUncredentialedModels(["zai-org/GLM-5.1-FP8:high"], ["zai-org"], withSlashedId).candidates,
+			["zai-org/GLM-5.1-FP8:high"],
+		);
+	});
+
+	it("leaves bare ids to pi and checks nothing without uncredentialed providers", () => {
+		assert.deepEqual(dropUncredentialedModels(["gpt-6.2-sol"], ["openai-codex"], availableModels), { candidates: ["gpt-6.2-sol"] });
+		assert.deepEqual(dropUncredentialedModels(["openai-codex/gpt-6.2-sol"], [], availableModels), { candidates: ["openai-codex/gpt-6.2-sol"] });
+		assert.deepEqual(dropUncredentialedModels(["openai-codex/gpt-6.2-sol"], undefined, availableModels), { candidates: ["openai-codex/gpt-6.2-sol"] });
 	});
 
 	it("detects retryable provider/model failures", () => {

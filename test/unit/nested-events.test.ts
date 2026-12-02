@@ -274,7 +274,7 @@ it("publishes nested foreground identities without a UI callback and preserves t
 				discoverAgents: () => ({ agents: [{ name: "worker", source: "user", systemPrompt: "help" }] as any }),
 			});
 			const running = executor.execute("launch", params, new AbortController().signal, undefined, { cwd: root, hasUI: false, isProjectTrusted: () => true,
-				sessionManager: { getSessionId: () => "test", getSessionFile: () => undefined, getSessionName: () => undefined }, modelRegistry: { getAvailable: () => [] } } as any);
+				sessionManager: { getSessionId: () => "test", getSessionFile: () => undefined, getSessionName: () => undefined }, modelRegistry: { getAll: () => [], getAvailable: () => [] } } as any);
 			let live: NestedRunSummary | undefined;
 			for (let i = 0; i < 80; i++) {
 				live = projectNestedEvents(route).children.find((run) => run.state === "running" && run.steps?.some((step) => step.status === "running"));
@@ -345,7 +345,7 @@ it("preserves task labels when clarification launches in the background", async 
 			new AbortController().signal, undefined, { cwd: root, hasUI: true, isProjectTrusted: () => true,
 				ui: { custom: async () => ({ confirmed: true, templates: ["edited task"], behaviorOverrides: [{}], runInBackground: true }) },
 				sessionManager: { getSessionId: () => "test", getSessionFile: () => undefined, getSessionName: () => undefined },
-				modelRegistry: { getAvailable: () => [] } } as any);
+				modelRegistry: { getAll: () => [], getAvailable: () => [] } } as any);
 		assert.match(result.content[0].text, /stop before runner launch/);
 		assert.equal(config.steps[0].parallel[0].label, "retained label");
 		assert.match(config.steps[0].parallel[0].task, /edited task/);

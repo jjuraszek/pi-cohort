@@ -602,6 +602,7 @@ describe("chain execution — sequential", { skip: !available ? "pi packages not
 						...makeMinimalCtx(tempDir),
 						model: { provider: "github-copilot" },
 						modelRegistry: {
+							getAll() { return this.getAvailable(); },
 							getAvailable: () => [
 								{ provider: "openai", id: "gpt-5-mini" },
 								{ provider: "github-copilot", id: "gpt-5-mini" },

@@ -55,7 +55,7 @@ describe("subagent extension child mode", () => {
 					theme: { fg(_name, text) { return text; }, bg(_name, text) { return text; }, bold(text) { return text; } },
 				},
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; } },
-				modelRegistry: { getAvailable() { return []; } },
+				modelRegistry: { getAll() { return []; }, getAvailable() { return []; } },
 			};
 			for (const action of ["list", "status", "doctor"]) {
 				const result = await registeredTool.execute("inspect", { action }, new AbortController().signal, undefined, ctx);
@@ -215,7 +215,7 @@ describe("subagent extension child mode", () => {
 				hasUI: false,
 				isProjectTrusted() { return true; },
 				sessionManager: { getSessionId() { return "session-test"; }, getSessionFile() { return null; } },
-				modelRegistry: { getAvailable() { return []; } },
+				modelRegistry: { getAll() { return []; }, getAvailable() { return []; } },
 			};
 			const list = await registeredTool.execute("list-check", { action: "list" }, new AbortController().signal, undefined, ctx);
 			if (list.isError) throw new Error("list should be allowed: " + JSON.stringify(list.content));

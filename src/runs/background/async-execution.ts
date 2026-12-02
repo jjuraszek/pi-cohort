@@ -22,7 +22,7 @@ import { ensureJitiCliPath, resolveHostModuleAliases } from "../shared/jiti-cli.
 export { createJitiCliResolver } from "../shared/jiti-cli.ts";
 import { buildSkillInjection, normalizeSkillInput, resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { resolveChildCwd } from "../../shared/utils.ts";
-import { buildModelCandidates, resolveModelCandidate, type AvailableModelInfo } from "../shared/model-fallback.ts";
+import { buildModelCandidates, dropUncredentialedModels, resolveModelCandidate, type AvailableModelInfo } from "../shared/model-fallback.ts";
 import { resolveEffectiveThinking } from "../../shared/model-info.ts";
 import { resolveExpectedWorktreeAgentCwd } from "../shared/worktree.ts";
 import { buildWorkflowGraphSnapshot } from "../shared/workflow-graph.ts";
@@ -57,6 +57,8 @@ interface AsyncExecutionContext {
 	cwd: string;
 	currentSessionId: string;
 	currentModelProvider?: string;
+	/** Providers the parent knows but holds no credential for, captured at dispatch */
+	uncredentialedProviders?: string[];
 	/** Parent session model as provider/id, captured at dispatch */
 	parentModel?: string;
 	/** Parent session thinking level, captured at dispatch */
@@ -516,8 +518,14 @@ export function executeAsyncChain(
 
 		const primaryRaw = behavior.model ?? a.model ?? ctx.parentModel;
 		const thinking = a.thinking ?? ctx.parentThinking;
+		const { candidates, error: credentialError } = dropUncredentialedModels(
+			buildModelCandidates(primaryRaw, a.fallbackModels, availableModels, ctx.currentModelProvider),
+			ctx.uncredentialedProviders,
+			availableModels,
+		);
+		if (credentialError) throw new AsyncStartValidationError(credentialError);
 		const primaryModel = resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider);
-		const model = applyThinkingSuffix(primaryModel, thinking);
+		const model = applyThinkingSuffix(primaryModel && !candidates.includes(primaryModel) ? candidates[0] : primaryModel, thinking);
 		return {
 			agent: s.agent,
 			task,
@@ -528,9 +536,7 @@ export function executeAsyncChain(
 			cwd: stepCwd,
 			model,
 			thinking: resolveEffectiveThinking(model, thinking),
-			modelCandidates: buildModelCandidates(primaryRaw, a.fallbackModels, availableModels, ctx.currentModelProvider).map((candidate) =>
-				applyThinkingSuffix(candidate, thinking),
-			),
+			modelCandidates: candidates.map((candidate) => applyThinkingSuffix(candidate, thinking)),
 			tools: a.tools,
 			extensions: a.extensions,
 			settings: mergeChildSettings(a.settings, s.settings),
@@ -827,7 +833,14 @@ export function executeAsyncSingle(
 	const taskWithOutputInstruction = injectSingleOutputInstruction(task, outputPath);
 	const primaryRaw = params.modelOverride ?? agentConfig.model ?? ctx.parentModel;
 	const thinking = agentConfig.thinking ?? ctx.parentThinking;
-	const model = applyThinkingSuffix(resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider), thinking);
+	const { candidates, error: credentialError } = dropUncredentialedModels(
+		buildModelCandidates(primaryRaw, agentConfig.fallbackModels, availableModels, ctx.currentModelProvider),
+		ctx.uncredentialedProviders,
+		availableModels,
+	);
+	if (credentialError) return formatAsyncStartError("single", credentialError);
+	const primaryModel = resolveModelCandidate(primaryRaw, availableModels, ctx.currentModelProvider);
+	const model = applyThinkingSuffix(primaryModel && !candidates.includes(primaryModel) ? candidates[0] : primaryModel, thinking);
 	let spawnResult: { pid?: number; error?: string } = {};
 	try {
 		spawnResult = publishAndSpawnRunner(
@@ -841,9 +854,7 @@ export function executeAsyncSingle(
 						cwd: runnerCwd,
 						model,
 						thinking: resolveEffectiveThinking(model, thinking),
-						modelCandidates: buildModelCandidates(primaryRaw, agentConfig.fallbackModels, availableModels, ctx.currentModelProvider).map((candidate) =>
-							applyThinkingSuffix(candidate, thinking),
-						),
+						modelCandidates: candidates.map((candidate) => applyThinkingSuffix(candidate, thinking)),
 						tools: agentConfig.tools,
 						extensions: agentConfig.extensions,
 						settings: mergeChildSettings(agentConfig.settings, params.settings),
