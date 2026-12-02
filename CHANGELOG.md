@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.6.0] - 2026-12-02
 
 ### Added
 - `/child-check` saves a transcript card showing what this session's running children are doing. Give it a child id to check just that child, or follow the id with a question. The calling agent never receives the card. (#83)
