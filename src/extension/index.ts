@@ -30,6 +30,7 @@ import { resolveExtensionConfig, discoverAgents, discoverAgentsAll } from "../ag
 import { cleanupAllArtifactDirs, cleanupOldArtifacts, getArtifactsDir } from "../shared/artifacts.ts";
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import { cleanupOldChainDirs } from "../shared/settings.ts";
+import { renderChildCheck } from "../tui/child-check-card.ts";
 import { clearLegacyResultAnimationTimer, renderSubagentResult } from "../tui/render.ts";
 import { SubagentParams } from "./schemas.ts";
 import { mkdirWithEpermRetry } from "./mkdir-with-retry.ts";
@@ -46,6 +47,7 @@ import { SUBAGENT_CHILD_ENV } from "../runs/shared/pi-args.ts";
 import { formatDuration, shortenPath } from "../shared/formatters.ts";
 import { getAgentDir } from "../shared/utils.ts";
 import {
+	CHILD_CHECK_ENTRY,
 	type Details,
 	type SubagentState,
 	ASYNC_DIR,
@@ -301,6 +303,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		discoverAgents,
 	});
 
+	pi.registerEntryRenderer(CHILD_CHECK_ENTRY, renderChildCheck);
 	pi.registerMessageRenderer<SlashMessageDetails>(SLASH_RESULT_TYPE, (message, options, theme) => {
 		const details = resolveSlashMessageDetails(message.details);
 		if (!details) return undefined;
@@ -478,7 +481,8 @@ Codemode: not callable from scripts - call \`subagent\` directly, as its own too
 	};
 
 	pi.registerTool(tool);
-	registerSlashCommands(pi, state);
+	let checkGeneration = 0;
+	registerSlashCommands(pi, state, () => checkGeneration);
 
 	const controlNoticeSeenStoreKey = "__piSubagentVisibleControlNotices";
 	const unsubscribeNotify = registerSubagentNotify(pi);
@@ -564,6 +568,7 @@ Codemode: not callable from scripts - call \`subagent\` directly, as its own too
 	});
 
 	pi.on("session_shutdown", () => {
+		checkGeneration++;
 		for (const unsubscribe of eventUnsubscribes) {
 			try {
 				unsubscribe();

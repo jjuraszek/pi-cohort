@@ -4,7 +4,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createForegroundChild, updateForegroundChild } from "../shared/nested-events.ts";
+import { createForegroundChild, updateForegroundChild, setForegroundBackend } from "../shared/nested-events.ts";
 import { registerForegroundInterrupt, stoppedChildrenOnly, stoppingAncestor } from "../shared/stop-control.ts";
 import type { ProjectTrust } from "../shared/project-trust.ts";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -309,6 +309,7 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 				return true;
 			});
 			const result = await runSync(input.ctx.cwd, input.agents, task.agent, taskStr, {
+				onBackend: (backend) => setForegroundBackend(input.foregroundControl, id, backend),
 				id,
 				label: task.label,
 				runtime: input.runtime,
@@ -345,11 +346,11 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 				forwardedFlags: input.forwardedFlags,
 				projectTrust: input.projectTrust,
 				onUpdate: (progressUpdate) => {
-						updateForegroundChild(input.foregroundControl, id, { status: "running", ...progressUpdate.details?.progress?.[0] });
 						const stepResults = progressUpdate.details?.results || [];
 						const stepProgress = progressUpdate.details?.progress || [];
-						if (input.foregroundControl && stepProgress.length > 0) {
-							const current = stepProgress[0];
+						const current = stepProgress[0];
+						updateForegroundChild(input.foregroundControl, id, { status: current?.status ?? "running" }, current);
+						if (input.foregroundControl && current) {
 							input.foregroundControl.currentAgent = task.agent;
 							input.foregroundControl.currentIndex = input.globalTaskIndex + taskIndex;
 							input.foregroundControl.currentActivityState = current?.activityState;
@@ -1164,6 +1165,7 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 					return true;
 				});
 				const r = await runSync(ctx.cwd, agents, seqStep.agent, stepTask, {
+					onBackend: (backend) => setForegroundBackend(foregroundControl, id, backend),
 					id,
 					label: seqStep.label,
 					runtime: params.runtime,
@@ -1200,7 +1202,7 @@ export async function executeChain(params: ChainExecutionParams): Promise<ChainE
 					acceptance: seqStep.acceptance,
 					acceptanceContext: { mode: "chain" },
 					onUpdate: (p) => {
-							updateForegroundChild(foregroundControl, id, { ...p.details?.progress?.[0], status: "running" });
+							updateForegroundChild(foregroundControl, id, { status: "running" }, p.details?.progress?.[0]);
 							const stepResults = p.details?.results || [];
 							const stepProgress = p.details?.progress || [];
 							if (foregroundControl && stepProgress.length > 0) {

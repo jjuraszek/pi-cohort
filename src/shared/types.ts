@@ -240,6 +240,9 @@ export interface AgentProgress {
 	lastActivityAt?: number;
 	turnOpen?: boolean;
 	lastProductiveSignalAt?: number;
+	currentToolCallId?: string;
+	inFlightOutput?: { lines: string[]; cut: boolean; partial: boolean };
+	recentHistoryCut?: boolean;
 	currentTool?: string;
 	currentToolArgs?: string;
 	currentToolStartedAt?: number;
@@ -609,6 +612,33 @@ export interface AsyncStartedEvent {
 	nestedRoute?: NestedRouteInfo;
 }
 
+export const CHILD_CHECK_ENTRY = "pi-cohort:child-check:v1";
+
+export interface ChildCheckEntry {
+	checkedAt: number;
+	question?: string;
+	children: Array<{
+		id: string;
+		idPrefix: string;
+		agent: string;
+		mode: "foreground" | "background";
+		state: string;
+		tool?: string;
+		toolRunningMs?: number;
+		idleMs?: number;
+		output: string[];
+		recentOutput: string[];
+		recentTools: string[];
+		task?: string;
+		notes: string[];
+		label?: "Progressing" | "Stuck" | "Repeating" | "Evidence insufficient";
+		text?: string;
+		error?: string;
+	}>;
+}
+
+export type ChildBackend = "undecided" | "native" | "external";
+
 export interface AsyncStatus {
 	runtime?: PiRuntimeIdentity;
 	error?: string;
@@ -636,6 +666,9 @@ export interface AsyncStatus {
 	steps?: Array<{
 		id: string;
 		agent: string;
+		backend?: ChildBackend;
+		task?: string;
+		currentToolCallId?: string;
 		phase?: string;
 		label?: string;
 		outputName?: string;
@@ -651,6 +684,7 @@ export interface AsyncStatus {
 		currentPath?: string;
 		recentTools?: Array<{ tool: string; args: string; endMs: number }>;
 		recentOutput?: string[];
+		recentHistoryCut?: boolean;
 		turnCount?: number;
 		toolCount?: number;
 		startedAt?: number;
@@ -770,7 +804,7 @@ export interface SubagentState {
 		toolCount?: number;
 		nestedRoute?: NestedRouteInfo;
 		nestedChildren?: NestedRunSummary[];
-		children: Map<string, { agent: string; label?: string; index: number; state: "pending" | "running" | "completed" | "failed" | "interrupted"; stopRequested?: true; interrupt?: () => boolean }>;
+		children: Map<string, { agent: string; label?: string; index: number; backend?: ChildBackend; progress?: AgentProgress; state: "pending" | "running" | "completed" | "failed" | "interrupted"; stopRequested?: true; interrupt?: () => boolean }>;
 		stopping?: true;
 		interrupt?: (targetId?: string) => boolean;
 	}>;
@@ -823,6 +857,7 @@ export const SUBAGENT_CONTROL_EVENT = "subagent:control-event";
 
 export interface RunSyncOptions {
 	id: string;
+	onBackend?: (backend: ChildBackend) => void;
 	label?: string;
 	runtime: PiRuntimeIdentity;
 	cwd?: string;

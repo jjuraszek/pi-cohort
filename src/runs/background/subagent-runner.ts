@@ -20,6 +20,7 @@ import {
 	type ArtifactPaths,
 	type AsyncParallelGroupStatus,
 	type AsyncStatus,
+	type ChildBackend,
 	type ChainOutputMap,
 	type StopRecord,
 	type ModelAttempt,
@@ -56,6 +57,8 @@ import { ChainOutputValidationError, TreeRegistry, outputEntryFromAsyncResult, r
 import { buildStopRecord, evaluateStopCondition } from "../shared/stop-conditions.ts";
 import { createStructuredOutputRuntime, readStructuredOutput } from "../shared/structured-output.ts";
 import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelStep, validateDynamicCollection } from "../shared/dynamic-fanout.ts";
+import { appendRecentOutput } from "../shared/recent-output.ts";
+import { OpenToolCalls } from "../shared/open-tool-calls.ts";
 import { nestedSummaryFromAsyncStatus, writeNestedEvent } from "../shared/nested-events.ts";
 import { isSafeNestedPathId, type NestedPathEntry } from "../shared/nested-path.ts";
 import { recordStop, stoppingAncestor, sweepBackgroundDescendants, type ForegroundControl } from "../shared/stop-control.ts";
@@ -70,7 +73,6 @@ import {
 	nextLongRunningTrigger,
 	recordMutatingFailure,
 	resetMutatingFailureState,
-	resolveCurrentPath,
 	shouldEscalateMutatingFailures,
 	summarizeRecentMutatingFailures,
 } from "../shared/long-running-guard.ts";
@@ -258,23 +260,16 @@ function updateCompletedUsage(status: RunnerStatusPayload): void {
 	status.totalCost = totalCost;
 }
 
-function appendRecentStepOutput(step: RunnerStatusStep, lines: string[]): void {
-	const nonEmpty = lines.filter((line) => line.trim());
-	if (nonEmpty.length === 0) return;
-	step.recentOutput ??= [];
-	step.recentOutput.push(...nonEmpty);
-	if (step.recentOutput.length > 50) {
-		step.recentOutput.splice(0, step.recentOutput.length - 50);
-	}
-}
-
 function resetStepLiveDetail(step: RunnerStatusStep): void {
+	step.backend = "undecided";
+	step.currentToolCallId = undefined;
 	step.currentTool = undefined;
 	step.currentToolArgs = undefined;
 	step.currentToolStartedAt = undefined;
 	step.currentPath = undefined;
 	step.recentTools = [];
 	step.recentOutput = [];
+	step.recentHistoryCut = undefined;
 	step.turnOpen = false;
 	step.lastProductiveSignalAt = undefined;
 }
@@ -311,6 +306,7 @@ interface ChildEvent {
 	result?: { usage?: ChildUsage };
 	entry?: { type: string; id?: string; usage?: ChildUsage };
 	toolName?: string;
+	toolCallId?: string;
 	args?: Record<string, unknown>;
 }
 
@@ -779,6 +775,7 @@ function writeRunLog(
 /** Internal context for one detached-runner leaf. */
 export interface SingleStepContext {
 	childId: string;
+	onBackend?: (backend: ChildBackend, task: string) => void;
 	isStopping?: () => boolean;
 	parentPath?: NestedPathEntry[];
 	jobCwd?: string;
@@ -865,6 +862,7 @@ async function runSingleStepAttempts(
 		if (!(error instanceof ChainOutputValidationError)) throw error;
 		return { agent: step.agent, output: error.message, exitCode: 1, error: error.message, sessionFile: step.sessionFile };
 	}
+	ctx.onBackend?.("undecided", task);
 	let backendSelection: import("../../execution-backend/selection.ts").ExecutionBackendSelectionResult;
 	try {
 		const unitConfig = resolveExtensionConfig(childCwd);
@@ -876,6 +874,7 @@ async function runSingleStepAttempts(
 			userConfig: { executionBackend: unitConfig.executionBackend ?? jobPreference },
 			preparation: ctx.executionBackendCoordinator,
 		});
+		ctx.onBackend?.(backendSelection.selection.kind, task);
 	} catch (error) {
 		const message = error instanceof ExecutionBackendReloadError
 			? error.message
@@ -1802,6 +1801,13 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		writeAtomicJson(statusPath, statusPayload);
 		emitNestedSelfEvent(statusPayload.state === "running" || statusPayload.state === "queued" ? "subagent.nested.updated" : "subagent.nested.completed");
 	};
+	const publishBackend = (index: number, backend: ChildBackend, task: string): void => {
+		const step = statusPayload.steps[index];
+		if (step.backend === backend && step.task === task) return;
+		step.backend = backend;
+		step.task = task;
+		writeStatusPayload();
+	};
 	const markDynamicGraphGroup = (stepIndex: number, status: "completed" | "failed" | "running", error?: string, acceptance?: import("../../shared/types.ts").AcceptanceLedger): void => {
 		const groupNode = statusPayload.workflowGraph?.nodes.find((node) => node.id === `step-${stepIndex}`);
 		if (!groupNode) return;
@@ -1883,9 +1889,13 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		appendControlEvent(event);
 		return true;
 	};
+	const openCalls = new Map<number, OpenToolCalls>();
 	const updateStepModel = (flatIndex: number, model: string | undefined, thinking: string | undefined, now = Date.now()): void => {
 		const step = statusPayload.steps[flatIndex];
 		if (!step) return;
+		const calls = new OpenToolCalls();
+		openCalls.set(flatIndex, calls);
+		calls.publish(step);
 		step.model = model;
 		step.thinking = thinking;
 		statusPayload.lastUpdate = now;
@@ -1896,32 +1906,29 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		if (!step) return;
 		const now = Date.now();
 		statusPayload.currentStep = flatIndex;
+		const calls = openCalls.get(flatIndex)!;
 		if (event.type === "tool_execution_start" && event.toolName) {
 			const mutates = isMutatingTool(event.toolName, event.args);
-			const currentPath = resolveCurrentPath(event.toolName, event.args);
 			step.toolCount = (step.toolCount ?? 0) + 1;
-			step.currentTool = event.toolName;
-			step.currentToolArgs = extractToolArgsPreview(event.args ?? {});
-			step.currentToolStartedAt = now;
-			step.currentPath = currentPath;
-			pendingToolResults[flatIndex] = { tool: event.toolName, path: currentPath, mutates, startedAt: now };
+			const call = calls.start(event.toolCallId, event.toolName, event.args ?? {}, now);
+			calls.publish(step);
+			pendingToolResults[flatIndex] = { tool: event.toolName, path: call.path, mutates, startedAt: now };
 			statusPayload.toolCount = (statusPayload.toolCount ?? 0) + 1;
-			syncTopLevelCurrentTool();
+		} else if (event.type === "tool_execution_update") {
+			calls.update(event.toolCallId);
+			calls.publish(step);
 		} else if (event.type === "tool_execution_end") {
-			if (step.currentTool) {
+			const ended = calls.end(event.toolCallId);
+			if (ended) {
 				step.recentTools ??= [];
-				step.recentTools.push({ tool: step.currentTool, args: step.currentToolArgs || "", endMs: now });
+				step.recentTools.push({ tool: ended.name, args: ended.args, endMs: now });
 			}
-			step.currentTool = undefined;
-			step.currentToolArgs = undefined;
-			step.currentToolStartedAt = undefined;
-			step.currentPath = undefined;
-			syncTopLevelCurrentTool();
+			calls.publish(step);
 		} else if (event.type === "tool_result_end" && event.message) {
 			const toolSnapshot = pendingToolResults[flatIndex];
 			pendingToolResults[flatIndex] = undefined;
 			const resultText = extractTextFromContent(event.message.content);
-			appendRecentStepOutput(step, resultText.split("\n").slice(-10));
+			appendRecentOutput(step, resultText);
 			if (toolSnapshot?.mutates && didMutatingToolFail(resultText)) {
 				const state = mutatingFailureStates[flatIndex]!;
 				recordMutatingFailure(state, {
@@ -1956,8 +1963,10 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			} else if (toolSnapshot?.mutates) {
 				resetMutatingFailureState(mutatingFailureStates[flatIndex]!);
 			}
+		} else if (event.type === "message_end" && event.message?.role === "toolResult") {
+			appendRecentOutput(step, extractTextFromContent(event.message.content));
 		} else if (event.type === "message_end" && event.message?.role === "assistant") {
-			appendRecentStepOutput(step, stripAcceptanceReport(extractTextFromContent(event.message.content)).split("\n").slice(-10));
+			appendRecentOutput(step, stripAcceptanceReport(extractTextFromContent(event.message.content)));
 			step.turnCount = (step.turnCount ?? 0) + 1;
 			const usage = event.message.usage;
 			if (usage) {
@@ -2307,6 +2316,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				writeStatusPayload();
 				appendJsonl(eventsPath, JSON.stringify({ type: "subagent.step.started", ts: taskStartTime, runId: id, stepIndex: fi, agent: task.agent }));
 				const singleResult = await runSingleStep(task, {
+					onBackend: (backend, task) => publishBackend(fi, backend, task),
 					childId: statusPayload.steps[fi].id!,
 					isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[fi].id!)?.stopRequested === true,
 					parentPath: config.nestedSelf?.path,
@@ -2608,6 +2618,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 						const { taskForRun, taskCwd } = prepareParallelTaskRun(task, cwd, worktreeSetup, taskIdx, groupCwd);
 
 						const singleResult = await runSingleStep(taskForRun, {
+							onBackend: (backend, task) => publishBackend(fi, backend, task),
 							childId: statusPayload.steps[fi].id!,
 							isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[fi].id!)?.stopRequested === true,
 							parentPath: config.nestedSelf?.path,
@@ -2781,6 +2792,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			}));
 
 			const singleResult = await runSingleStep(seqStep, {
+				onBackend: (backend, task) => publishBackend(flatIndex, backend, task),
 				childId: statusPayload.steps[flatIndex].id!,
 				isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[flatIndex].id!)?.stopRequested === true,
 				parentPath: config.nestedSelf?.path,

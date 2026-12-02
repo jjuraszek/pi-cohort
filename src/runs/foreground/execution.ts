@@ -16,7 +16,6 @@ import {
 	writeMetadata,
 } from "../../shared/artifacts.ts";
 import {
-	type AgentProgress,
 	type ArtifactPaths,
 	type ControlEvent,
 	type ModelAttempt,
@@ -37,10 +36,11 @@ import {
 import {
 	getFinalOutput,
 	findLatestSessionFile,
-	extractToolArgsPreview,
 	extractTextFromContent,
 } from "../../shared/utils.ts";
 import { buildSkillInjection, resolveSkillsWithFallback } from "../../agents/skills.ts";
+import { appendRecentOutput } from "../shared/recent-output.ts";
+import { OpenToolCalls } from "../shared/open-tool-calls.ts";
 import { blockedLine } from "../shared/completion-guard.ts";
 import { getPiSpawnCommand, PiRuntimeLaunchError } from "../shared/pi-spawn.ts";
 import { pinChildAgentDir } from "../../shared/agent-dir.ts";
@@ -63,7 +63,6 @@ import {
 	nextLongRunningTrigger,
 	recordMutatingFailure,
 	resetMutatingFailureState,
-	resolveCurrentPath,
 	shouldEscalateMutatingFailures,
 	summarizeRecentMutatingFailures,
 } from "../shared/long-running-guard.ts";
@@ -114,14 +113,6 @@ function sumUsage(target: Usage, source: Usage): void {
 	target.cacheWrite += source.cacheWrite;
 	target.cost += source.cost;
 	target.turns += source.turns;
-}
-
-function appendRecentOutput(progress: AgentProgress, lines: string[]): void {
-	if (lines.length === 0) return;
-	progress.recentOutput.push(...lines.filter((line) => line.trim()));
-	if (progress.recentOutput.length > 50) {
-		progress.recentOutput.splice(0, progress.recentOutput.length - 50);
-	}
 }
 
 function stripAcceptanceReportsFromMessages(messages: Message[] | undefined): void {
@@ -201,6 +192,9 @@ async function runSingleAttempt(
 		let removeAbortListener: (() => void) | undefined;
 		let removeInterruptListener: (() => void) | undefined;
 		let activityTimer: NodeJS.Timeout | undefined;
+		const openCalls = new OpenToolCalls();
+		let partialUpdatePending = false;
+		const publishCall = () => { progress.inFlightOutput = openCalls.publish(progress)?.output; };
 
 
 		// Structured continuations can outlive a prose stop; drain only after settlement.
@@ -415,6 +409,7 @@ async function runSingleAttempt(
 
 		const fireUpdate = () => {
 			if (!options.onUpdate || processClosed) return;
+			partialUpdatePending = false;
 			progress.durationMs = Date.now() - startTime;
 			emitUpdateSnapshot(getFinalOutput(result.messages) || "(running...)");
 		};
@@ -422,7 +417,7 @@ async function runSingleAttempt(
 		const processLine = (line: string) => {
 			if (!line.trim()) return;
 			jsonlWriter.writeLine(line);
-			let evt: { type?: string; message?: Message; toolName?: string; args?: unknown; aborted?: boolean };
+			let evt: { type?: string; message?: Message; toolName?: string; toolCallId?: string; partialResult?: { content?: unknown }; args?: unknown; aborted?: boolean };
 			try {
 				evt = JSON.parse(line) as typeof evt;
 			} catch {
@@ -459,28 +454,24 @@ async function runSingleAttempt(
 					? evt.args as Record<string, unknown>
 					: {};
 				progress.toolCount++;
-				progress.currentTool = evt.toolName;
-				progress.currentToolArgs = extractToolArgsPreview(toolArgs);
-				progress.currentToolStartedAt = now;
-				progress.currentPath = resolveCurrentPath(evt.toolName, toolArgs);
+				const call = openCalls.start(evt.toolCallId, evt.toolName ?? "tool", toolArgs, now);
+				publishCall();
 				const mutates = isMutatingTool(evt.toolName, toolArgs);
 				observedMutationAttempt = observedMutationAttempt || mutates;
-				pendingToolResult = { tool: evt.toolName ?? "tool", path: progress.currentPath, mutates, startedAt: now };
+				pendingToolResult = { tool: call.name, path: call.path, mutates, startedAt: now };
 				fireUpdate();
 			}
 
+			if (evt.type === "tool_execution_update") {
+				openCalls.update(evt.toolCallId, evt.partialResult);
+				publishCall();
+				partialUpdatePending = true;
+			}
+
 			if (evt.type === "tool_execution_end") {
-				if (progress.currentTool) {
-					progress.recentTools.push({
-						tool: progress.currentTool,
-						args: progress.currentToolArgs || "",
-						endMs: now,
-					});
-				}
-				progress.currentTool = undefined;
-				progress.currentToolArgs = undefined;
-				progress.currentToolStartedAt = undefined;
-				progress.currentPath = undefined;
+				const ended = openCalls.end(evt.toolCallId);
+				if (ended) progress.recentTools.push({ tool: ended.name, args: ended.args, endMs: now });
+				publishCall();
 				fireUpdate();
 			}
 
@@ -501,7 +492,7 @@ async function runSingleAttempt(
 					if (!result.model && evt.message.model) result.model = evt.message.model;
 					if (evt.message.errorMessage) assistantError = evt.message.errorMessage;
 					const assistantText = extractTextFromContent(evt.message.content);
-					appendRecentOutput(progress, assistantText.split("\n").slice(-10));
+					appendRecentOutput(progress, assistantText);
 					// Unstructured runs still drain on the final assistant message.
 					const stopReason = (evt.message as { stopReason?: string }).stopReason;
 					const hasToolCall = Array.isArray(evt.message.content)
@@ -511,6 +502,8 @@ async function runSingleAttempt(
 						cleanTerminalAssistantStopReceived ||= !evt.message.errorMessage;
 						if (!options.structuredOutput) startFinalDrain();
 					}
+				} else if (evt.message.role === "toolResult") {
+					appendRecentOutput(progress, extractTextFromContent(evt.message.content));
 				}
 				updateActivityState(now);
 				fireUpdate();
@@ -519,7 +512,7 @@ async function runSingleAttempt(
 			if (evt.type === "tool_result_end" && evt.message) {
 				result.messages.push(evt.message);
 				const resultText = extractTextFromContent(evt.message.content);
-				appendRecentOutput(progress, resultText.split("\n").slice(-10));
+				appendRecentOutput(progress, resultText);
 				const toolSnapshot = pendingToolResult;
 				pendingToolResult = undefined;
 				if (toolSnapshot?.mutates && didMutatingToolFail(resultText)) {
@@ -546,11 +539,11 @@ async function runSingleAttempt(
 			}
 		};
 
-		if (controlConfig.enabled || options.structuredOutput) {
+		if (options.onUpdate || controlConfig.enabled || options.structuredOutput) {
 			activityTimer = setInterval(() => {
 				if (processClosed || settled) return;
 				const now = Date.now();
-				if (updateActivityState(now)) {
+				if (updateActivityState(now) || partialUpdatePending) {
 					progress.durationMs = now - startTime;
 					fireUpdate();
 				}
@@ -611,6 +604,9 @@ async function runSingleAttempt(
 			reject(new PiRuntimeLaunchError(`${options.runtime.nodeExecPath} ${options.runtime.piEntryPath}: ${error.message}`));
 			finish(1);
 		});
+
+		// A fallback replaces the previous attempt's final snapshot before its first event.
+		if (shared.attemptNotes.length > 0) fireUpdate();
 
 		if (options.signal) {
 			const kill = () => {
@@ -780,6 +776,7 @@ async function runOwnedSync(
 		}
 
 		const childCwd = options.cwd ?? runtimeCwd;
+		options.onBackend?.("undecided");
 		let backendSelection: ExecutionBackendSelectionResult;
 		try {
 			const selection = await Promise.race([
@@ -791,6 +788,7 @@ async function runOwnedSync(
 			]);
 			if (capElapsedMs !== undefined) return failedResult(agentName, task, capError());
 			backendSelection = selection!;
+			options.onBackend?.(backendSelection.selection.kind);
 		} catch (error) {
 			if (capElapsedMs !== undefined) return failedResult(agentName, task, capError());
 			return failedResult(agentName, task, error instanceof Error ? error.message : String(error));
@@ -981,6 +979,7 @@ async function runOwnedSync(
 				result.progress.recentOutput = [...attemptNotes, ...result.progress.recentOutput];
 				if (result.progress.recentOutput.length > 50) {
 					result.progress.recentOutput.splice(50);
+					result.progress.recentHistoryCut = true;
 				}
 			}
 

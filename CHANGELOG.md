@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `/child-check` saves a transcript card showing what this session's running children are doing. Give it a child id to check just that child, or follow the id with a question. The calling agent never receives the card. (#83)
+
+### Changed
+- **Breaking:** Use `/child-interrupt <id>` to stop a child or run. The old `/interrupt-child` spelling is no longer a command; typing it sends an ordinary message to the calling agent instead. The `interrupt` tool action is unchanged. (#83)
+
 ## [8.5.3] - 2026-12-02
 
 ### Fixed

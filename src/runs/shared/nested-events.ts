@@ -8,6 +8,8 @@ import {
 	RESULTS_DIR,
 	TEMP_ROOT_DIR,
 	type AsyncJobState,
+	type AgentProgress,
+	type ChildBackend,
 	type AsyncStatus,
 	type NestedRouteInfo,
 	type NestedRunSummary,
@@ -69,21 +71,32 @@ type ForegroundOwner = SubagentState["foregroundControls"] extends Map<string, i
 export function createForegroundChild(owner: ForegroundOwner | undefined, agent: string, label: string | undefined, index: number): string {
 	const id = randomUUID();
 	if (owner) {
-		owner.children.set(id, { agent, label, index, state: "pending" });
+		owner.children.set(id, { agent, label, index, state: "pending", backend: "undecided" });
 		updateForegroundChild(owner, id, { status: "pending" });
 	}
 	return id;
 }
 
-export function updateForegroundChild(owner: ForegroundOwner | undefined, id: string, fields: Partial<NestedStepSummary>): void {
+export function setForegroundBackend(owner: ForegroundOwner | undefined, id: string, backend: ChildBackend): void {
+	const child = owner?.children.get(id);
+	if (!child) return;
+	child.backend = backend;
+	if (backend === "undecided") child.progress = undefined;
+}
+
+export function updateForegroundChild(owner: ForegroundOwner | undefined, id: string, fields: Partial<NestedStepSummary>, progress?: AgentProgress): void {
 	const child = owner?.children.get(id);
 	if (!owner || !child) return;
+	if (progress) child.progress = progress;
 	if (fields.index !== undefined) child.index = fields.index;
 	if (fields.status) child.state = fields.status === "complete" ? "completed" : fields.status === "paused" ? "interrupted" : fields.status;
 	const route = owner.nestedRoute;
 	if (!route || route.rootRunId === owner.runId) return;
 	try {
-		writeNestedEvent(route, { ...fields, type: "subagent.nested.child", ts: Date.now(), runId: owner.runId, id,
+		const live = progress && { activityState: progress.activityState, lastActivityAt: progress.lastActivityAt,
+			currentTool: progress.currentTool, currentToolStartedAt: progress.currentToolStartedAt, currentPath: progress.currentPath,
+			turnCount: progress.turnCount, toolCount: progress.toolCount, children: progress.children, error: progress.error };
+		writeNestedEvent(route, { ...live, ...fields, type: "subagent.nested.child", ts: Date.now(), runId: owner.runId, id,
 			agent: child.agent, label: child.label, index: child.index, status: child.state });
 	} catch (error) {
 		console.error("Failed to emit nested foreground child event:", error);

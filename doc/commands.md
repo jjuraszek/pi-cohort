@@ -13,11 +13,24 @@ Back to [README](../README.md).
 | `/parallel agent1 "task1" -> agent2 "task2"` | Run agents in parallel |
 | `/run-chain <chainName> -- <task>` | Launch a saved `.chain.md` or `.chain.json` workflow |
 | `/cohort-doctor` | Show read-only setup diagnostics |
-| `/interrupt-child <id>` | Stop the child or run whose row starts with this id, including its subtree |
+| `/child-check [id [question]]` | Assess every inspectable running child, assess one by id, or answer a question about that child |
+| `/child-interrupt <id>` | Stop the child or run whose row starts with this id, including its subtree |
 
 Launch commands validate agent names locally, support tab completion, and send results back into the conversation.
 
-`/interrupt-child` takes exactly one id or id prefix, at least four characters long: `/interrupt-child 3f9a1c`. Use the six-character id at the start of the target's row. A child id stops that child and its subtree; a run id stops the whole run and its subtree. The same resolver reaches foreground, background, and nested targets, including while the calling agent waits. No argument or more than one argument prints `/interrupt-child <id>` and the running stop ids, and stops nothing.
+### Check a running child
+
+`/child-check` checks every direct foreground and background child running on the native backend in this session. Use `/child-check 3f9a1c` for one child or `/child-check 3f9a1c Is it still testing?` for an answer instead of an assessment. A question needs a child id, not a run id. Type an exact id or a unique prefix of at least four characters. Tab completion suggests only inspectable children.
+
+The command reads foreground progress from memory and background progress from the run's status and event files. The session's current model receives each checked child's task, recent activity and in-flight tool output. The saved transcript card separates those observations from the model's answer or assessment (Progressing, Stuck, Repeating or Evidence insufficient). Checking never messages or stops the child, and the card never enters the calling agent's model input.
+
+The preview shows up to three lines of output in at most three wrapped rows. Expand the card for the task, recent tools and all saved output; in-flight output retains at most the last 50 lines and 8,000 characters. The card notes missing or cut evidence and whether a child ended during the check. If no model is selected or one assessment fails or times out after 60 seconds, that child's section keeps the observations and shows the error. Reopening the session redraws cards on the active branch within the history pi still displays after compaction.
+
+With nothing to check, the command shows a notice instead of saving a card or calling the model. An unknown id lists eligible ids; an ambiguous prefix lists its matches. A nested child, an external-backend child or a child not running gets a notice instead of an assessment. If backend selection is still in progress, try again after routing finishes.
+
+### Stop a child or run
+
+`/child-interrupt` takes exactly one id or id prefix, at least four characters long: `/child-interrupt 3f9a1c`. Use the six-character id at the start of the target's row. A child id stops that child and its subtree; a run id stops the whole run and its subtree. The same resolver reaches foreground, background, and nested targets, including while the calling agent waits. No argument or more than one argument prints `/child-interrupt <id>` and the running stop ids, and stops nothing.
 
 Tab completion lists this session's running foreground children, tracked background steps, and nested children on authorized or retained routes; it omits a child that only its full id distinguishes from another recorded id; that child is still running and stops when you type its full id. Each suggestion shows `<id> <agent>` or `<id> <agent> - <label>` and inserts the shortest unique prefix starting at six characters, distinguishing it from all recorded run and child ids, including settled ones; it never inserts a full UUID. Background children of other sessions resolve when typed but are not listed. Rows and session names keep exactly six characters even on a collision; use completion or a longer prefix from the ambiguity error.
 
