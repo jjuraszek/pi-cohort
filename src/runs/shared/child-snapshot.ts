@@ -13,8 +13,13 @@ export interface CheckTarget {
 	state: string;
 	mode: "foreground" | "background" | "nested";
 	backend?: ChildBackend;
-	log?: { dir: string; index: number };
+	log?: { dir: string; index: number; sessionId: string };
+	foregroundState?: () => string | undefined;
 	progress?: AgentProgress | NonNullable<AsyncStatus["steps"]>[number];
+}
+
+function readStatus(dir: string): AsyncStatus | undefined {
+	try { return JSON.parse(fs.readFileSync(path.join(dir, "status.json"), "utf8")); } catch { return undefined; }
 }
 
 export function listCheckTargets(state: SubagentState): CheckTarget[] {
@@ -24,18 +29,21 @@ export function listCheckTargets(state: SubagentState): CheckTarget[] {
 		const child = state.foregroundControls.get(target.runId)?.children.get(target.id);
 		if (!child && target.owner.kind === "async" && state.asyncJobs.has(target.runId)) continue;
 		targets.set(target.id, { id: target.id, agent: target.name, label: target.label, state: target.state,
-			mode: child ? "foreground" : "nested", backend: child?.backend, progress: child?.progress });
+			mode: child ? "foreground" : "nested", backend: child?.backend, progress: child?.progress,
+			foregroundState: child && (() => {
+				if (child.state === "running" && state.foregroundControls.get(target.runId)?.children.get(target.id) !== child) return undefined;
+				return child.state;
+			}) });
 	}
 	const dirs = new Set([...state.asyncJobs.values()].map((job) => job.asyncDir));
 	for (const { asyncDir } of winningAsyncRunEntries([ASYNC_DIR, LEGACY_ASYNC_DIR])) dirs.add(asyncDir);
 	for (const dir of dirs) {
-		let status: AsyncStatus;
-		try { status = JSON.parse(fs.readFileSync(path.join(dir, "status.json"), "utf8")); } catch { continue; }
+		const status = readStatus(dir);
 		if (!state.currentSessionId || status?.sessionId !== state.currentSessionId || !Array.isArray(status.steps)) continue;
 		for (const [index, step] of status.steps.entries()) {
 			if (!step?.id) continue;
 			targets.set(step.id, { id: step.id, agent: step.agent, label: step.label, state: step.status,
-				mode: "background", backend: step.backend, progress: step, log: { dir, index } });
+				mode: "background", backend: step.backend, progress: step, log: { dir, index, sessionId: status.sessionId } });
 		}
 	}
 	return [...targets.values()];
@@ -89,12 +97,37 @@ function readTask(log: NonNullable<CheckTarget["log"]>, notes: string[]) {
 	notes.push("The assigned task was not recorded on the step or found in the first event log window.");
 }
 
-export function snapshotChild({ id, agent, mode, state, progress, log }: DirectTarget, checkedAt: number, idPrefix: string) {
+function readStep(target: DirectTarget, notes: string[]) {
+	const { dir, index, sessionId } = target.log!;
+	const status = readStatus(dir);
+	const step = status?.steps?.[index];
+	if (status?.sessionId === sessionId && step?.id === target.id) return step;
+	const note = status ? "The child is no longer recorded on the status step." : "The status file could not be read.";
+	if (!notes.includes(note)) notes.push(note);
+}
+
+export function noteChildEnd(target: DirectTarget, notes: string[]): void {
+	const state = target.log ? readStep(target, notes)?.status : target.foregroundState?.();
+	if (state === "running") return;
+	if (target.log && !state) notes.push("The end state is unknown. The assessment describes the earlier snapshot.");
+	else notes.push(`The child ended during the check. ${state ? `Its end state was ${state}` : "Its end state is unknown"}. The assessment describes the earlier snapshot.`);
+}
+
+export function snapshotChild(target: DirectTarget, checkedAt: number, idPrefix: string) {
+	const { id, agent, mode, state, log } = target;
 	const notes: string[] = [];
+	const step = log && readStep(target, notes);
+	const progress = step?.status === "running" ? step : target.progress;
 	if (!progress) notes.push("Progress has not been recorded yet.");
 	const output = log && progress?.currentTool && progress.currentToolCallId
 		? readToolOutput(log, progress.currentTool, progress.currentToolCallId, notes)
 		: progress && "inFlightOutput" in progress ? progress.inFlightOutput : undefined;
+	if (log && progress?.currentTool && !progress.currentToolCallId) notes.push("The in-flight call's id was not recorded, so its output is unknown.");
+	if (log && progress?.task !== undefined && !(progress.currentTool && progress.currentToolCallId)) {
+		try { fs.accessSync(path.join(log.dir, "events.jsonl"), fs.constants.R_OK); }
+		catch { notes.push("The event log could not be read."); }
+	}
+	if (progress?.recentHistoryCut) notes.push("Earlier recent activity was cut.");
 	if (output?.cut) notes.push("Earlier output was cut.");
 	if (output?.partial) notes.push("This is the tool's latest partial result and may not be everything the call has printed.");
 	return { id, idPrefix, agent, mode, state, task: progress?.task ?? (log ? readTask(log, notes) : undefined),

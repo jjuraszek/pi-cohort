@@ -3,7 +3,7 @@ import { formatChildObservations } from "../shared/formatters.ts";
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import { CHILD_CHECK_ENTRY, type ChildCheckEntry, type SubagentState } from "../shared/types.ts";
 import { uniqueStopPrefix } from "../runs/background/run-id-resolver.ts";
-import { isInspectable, listCheckTargets, snapshotChild } from "../runs/shared/child-snapshot.ts";
+import { isInspectable, listCheckTargets, noteChildEnd, snapshotChild } from "../runs/shared/child-snapshot.ts";
 
 const labels = ["Progressing", "Stuck", "Repeating", "Evidence insufficient"] as const;
 
@@ -81,7 +81,9 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			try {
 				const children = await Promise.all(eligible.map((child) => assess(ctx,
 					snapshotChild(child, checkedAt, uniqueStopPrefix(child.id, targets)), checkedAt, question)));
-				if (live()) pi.appendEntry<ChildCheckEntry>(CHILD_CHECK_ENTRY, { checkedAt, children, ...(question ? { question } : {}) });
+				if (!live()) return;
+				children.forEach((child, index) => noteChildEnd(eligible[index], child.notes));
+				pi.appendEntry<ChildCheckEntry>(CHILD_CHECK_ENTRY, { checkedAt, children, ...(question ? { question } : {}) });
 			} finally {
 				if (live()) ctx.ui.setStatus("child-check", undefined);
 			}

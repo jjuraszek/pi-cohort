@@ -165,7 +165,7 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 	const updates = Array.from({ length: 20 }, (_, i) => ({ type: "tool_execution_update", toolCallId: "A", toolName: "bash", partialResult: { content: [{ type: "text", text: `Progress: ${i + 1}` }] } }));
 	mock.onCall({ steps: [
 		{ jsonl: [{ ...events.toolStart("bash"), toolCallId: "A" }, ...updates] },
-		{ delay: 2000, jsonl: [{ ...events.toolEnd("bash"), toolCallId: "A" }, events.toolResult("bash", "Progress: 20")] },
+		{ delay: 2000, jsonl: [{ ...events.toolEnd("bash"), toolCallId: "A" }, events.toolResult("bash", "Earlier result line\n".repeat(10) + "Progress: 20")] },
 		{ delay: 750, jsonl: [events.assistantMessage("Finished")] },
 	] });
 	const executor = createSubagentExecutor({ captureRuntime: mock.captureRuntime, state: state as SubagentState,
@@ -207,11 +207,39 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 		const child = appendEntry.mock.calls[i].arguments[1].children[0];
 		assert.equal(child.mode, mode);
 		assert.match(child.task, /Print progress/);
-		assert.deepEqual(active ? child.output : child.recentOutput, ["Progress: 20"]);
+		assert.deepEqual(active ? child.output : child.recentOutput.slice(-1), ["Progress: 20"]);
 		const prompt = complete.mock.calls[i].arguments[1].messages[0].content;
 		for (const fact of [child.id, child.agent, child.task, "Progress: 20", ...child.recentTools]) assert.ok(prompt.includes(fact), fact);
 		assert.match(prompt, active ? /Its bash call had run for/ : /No tool call was in flight/);
+		assert.equal(/earlier recent activity was cut/i.test(prompt), !active);
+		assert.equal(/earlier recent activity was cut/i.test(child.notes.join(" ")), !active);
 		if (!active) assert.match(child.recentTools.join("\n"), /bash/);
+	}
+});
+
+it("reports end states after the model returns, including removed foreground controls", async (t) => {
+	const { state, check, complete, appendEntry } = setup(t);
+	const finished = { agent: "worker", backend: "native", state: "running" };
+	state.foregroundControls.set("group", { runId: "group", mode: "parallel", children: new Map([["known-child", finished], ["unknown-child", { ...finished }]]) });
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ending-child-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	state.asyncJobs.set("job", { asyncId: "job", asyncDir: dir });
+	const writeStep = (status: string) => fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ sessionId: state.currentSessionId, steps: [{ id: "background-child", agent: "worker", backend: "native", status }] }));
+	writeStep("running");
+	complete.mock.mockImplementation(async () => {
+		await Promise.resolve();
+		finished.state = "completed";
+		state.foregroundControls.clear();
+		writeStep("failed");
+		return { content: [{ type: "text", text: "Progressing\nIt is working." }], stopReason: "stop" };
+	});
+	await check();
+	const [known, unknown, background] = appendEntry.mock.calls[0].arguments[1].children;
+	for (const [child, endState] of [[known, /completed/], [unknown, /unknown/], [background, /failed/]] as const) {
+		const note = child.notes.find((line: string) => line.includes("ended during the check"));
+		assert.match(note, endState);
+		assert.match(note, /earlier snapshot/);
+		assert.equal(child.state, "running");
 	}
 });
 

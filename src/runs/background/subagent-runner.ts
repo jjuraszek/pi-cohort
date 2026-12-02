@@ -57,6 +57,7 @@ import { ChainOutputValidationError, TreeRegistry, outputEntryFromAsyncResult, r
 import { buildStopRecord, evaluateStopCondition } from "../shared/stop-conditions.ts";
 import { createStructuredOutputRuntime, readStructuredOutput } from "../shared/structured-output.ts";
 import { collectDynamicResults, DynamicFanoutError, materializeDynamicParallelStep, validateDynamicCollection } from "../shared/dynamic-fanout.ts";
+import { appendRecentOutput } from "../shared/recent-output.ts";
 import { OpenToolCalls } from "../shared/open-tool-calls.ts";
 import { nestedSummaryFromAsyncStatus, writeNestedEvent } from "../shared/nested-events.ts";
 import { isSafeNestedPathId, type NestedPathEntry } from "../shared/nested-path.ts";
@@ -259,16 +260,6 @@ function updateCompletedUsage(status: RunnerStatusPayload): void {
 	status.totalCost = totalCost;
 }
 
-function appendRecentStepOutput(step: RunnerStatusStep, lines: string[]): void {
-	const nonEmpty = lines.filter((line) => line.trim());
-	if (nonEmpty.length === 0) return;
-	step.recentOutput ??= [];
-	step.recentOutput.push(...nonEmpty);
-	if (step.recentOutput.length > 50) {
-		step.recentOutput.splice(0, step.recentOutput.length - 50);
-	}
-}
-
 function resetStepLiveDetail(step: RunnerStatusStep): void {
 	step.backend = "undecided";
 	step.currentToolCallId = undefined;
@@ -278,6 +269,7 @@ function resetStepLiveDetail(step: RunnerStatusStep): void {
 	step.currentPath = undefined;
 	step.recentTools = [];
 	step.recentOutput = [];
+	step.recentHistoryCut = undefined;
 	step.turnOpen = false;
 	step.lastProductiveSignalAt = undefined;
 }
@@ -1936,7 +1928,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			const toolSnapshot = pendingToolResults[flatIndex];
 			pendingToolResults[flatIndex] = undefined;
 			const resultText = extractTextFromContent(event.message.content);
-			appendRecentStepOutput(step, resultText.split("\n").slice(-10));
+			appendRecentOutput(step, resultText);
 			if (toolSnapshot?.mutates && didMutatingToolFail(resultText)) {
 				const state = mutatingFailureStates[flatIndex]!;
 				recordMutatingFailure(state, {
@@ -1972,7 +1964,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				resetMutatingFailureState(mutatingFailureStates[flatIndex]!);
 			}
 		} else if (event.type === "message_end" && event.message?.role === "assistant") {
-			appendRecentStepOutput(step, stripAcceptanceReport(extractTextFromContent(event.message.content)).split("\n").slice(-10));
+			appendRecentOutput(step, stripAcceptanceReport(extractTextFromContent(event.message.content)));
 			step.turnCount = (step.turnCount ?? 0) + 1;
 			const usage = event.message.usage;
 			if (usage) {

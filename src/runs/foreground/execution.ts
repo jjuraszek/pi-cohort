@@ -16,7 +16,6 @@ import {
 	writeMetadata,
 } from "../../shared/artifacts.ts";
 import {
-	type AgentProgress,
 	type ArtifactPaths,
 	type ControlEvent,
 	type ModelAttempt,
@@ -40,6 +39,7 @@ import {
 	extractTextFromContent,
 } from "../../shared/utils.ts";
 import { buildSkillInjection, resolveSkillsWithFallback } from "../../agents/skills.ts";
+import { appendRecentOutput } from "../shared/recent-output.ts";
 import { OpenToolCalls } from "../shared/open-tool-calls.ts";
 import { blockedLine } from "../shared/completion-guard.ts";
 import { getPiSpawnCommand, PiRuntimeLaunchError } from "../shared/pi-spawn.ts";
@@ -112,14 +112,6 @@ function sumUsage(target: Usage, source: Usage): void {
 	target.cacheWrite += source.cacheWrite;
 	target.cost += source.cost;
 	target.turns += source.turns;
-}
-
-function appendRecentOutput(progress: AgentProgress, lines: string[]): void {
-	if (lines.length === 0) return;
-	progress.recentOutput.push(...lines.filter((line) => line.trim()));
-	if (progress.recentOutput.length > 50) {
-		progress.recentOutput.splice(0, progress.recentOutput.length - 50);
-	}
 }
 
 function stripAcceptanceReportsFromMessages(messages: Message[] | undefined): void {
@@ -499,7 +491,7 @@ async function runSingleAttempt(
 					if (!result.model && evt.message.model) result.model = evt.message.model;
 					if (evt.message.errorMessage) assistantError = evt.message.errorMessage;
 					const assistantText = extractTextFromContent(evt.message.content);
-					appendRecentOutput(progress, assistantText.split("\n").slice(-10));
+					appendRecentOutput(progress, assistantText);
 					// Unstructured runs still drain on the final assistant message.
 					const stopReason = (evt.message as { stopReason?: string }).stopReason;
 					const hasToolCall = Array.isArray(evt.message.content)
@@ -517,7 +509,7 @@ async function runSingleAttempt(
 			if (evt.type === "tool_result_end" && evt.message) {
 				result.messages.push(evt.message);
 				const resultText = extractTextFromContent(evt.message.content);
-				appendRecentOutput(progress, resultText.split("\n").slice(-10));
+				appendRecentOutput(progress, resultText);
 				const toolSnapshot = pendingToolResult;
 				pendingToolResult = undefined;
 				if (toolSnapshot?.mutates && didMutatingToolFail(resultText)) {
@@ -980,6 +972,7 @@ async function runOwnedSync(
 				result.progress.recentOutput = [...attemptNotes, ...result.progress.recentOutput];
 				if (result.progress.recentOutput.length > 50) {
 					result.progress.recentOutput.splice(50);
+					result.progress.recentHistoryCut = true;
 				}
 			}
 

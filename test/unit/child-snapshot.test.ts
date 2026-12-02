@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
 import { listCheckTargets, isInspectable, snapshotChild } from "../../src/runs/shared/child-snapshot.ts";
+import { appendRecentOutput } from "../../src/runs/shared/recent-output.ts";
 import { OpenToolCalls } from "../../src/runs/shared/open-tool-calls.ts";
 import type { SubagentState } from "../../src/shared/types.ts";
 
@@ -31,6 +32,16 @@ it("selects one open call's timing and latest output even when another call star
 	}
 });
 
+it("reports when several short results overflow the completed activity history", () => {
+	const progress = { recentOutput: [] as string[], recentHistoryCut: false };
+	for (let i = 0; i < 50; i++) appendRecentOutput(progress, String(i));
+	assert.equal(progress.recentHistoryCut, false);
+	appendRecentOutput(progress, "50");
+	assert.equal(progress.recentHistoryCut, true);
+	assert.equal(progress.recentOutput[0], "1");
+	assert.equal(progress.recentOutput.length, 50);
+});
+
 it("reads the selected step and call from status and the tail even when its start is outside the window", (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "child-snapshot-"));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -43,5 +54,10 @@ it("reads the selected step and call from status and the tail even when its star
 	const [target] = listCheckTargets(state).filter(isInspectable);
 	const child = snapshotChild(target, 320, "abcdef");
 	assert.equal(child.task, "First assigned task");
+	fs.unlinkSync(path.join(dir, "events.jsonl"));
+	fs.unlinkSync(path.join(dir, "status.json"));
+	const missing = snapshotChild(target, 320, "abcdef");
+	for (const reason of [/status file could not be read/i, /event log could not be read/i, /assigned task was not recorded/i, /no update for the in-flight call/i]) assert.match(missing.notes.join(" "), reason);
+	assert.deepEqual(snapshotChild({ ...target, mode: "foreground", progress: undefined, log: undefined }, 320, "abcdef").notes, ["Progress has not been recorded yet."]);
 	assert.deepEqual([child.agent, child.state, child.mode, child.tool, child.toolRunningMs, child.idleMs, child.output], ["worker", "running", "background", "bash", 220, 20, ["one", "two"]]);
 });
