@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.5.3] - 2026-12-02
 
 ### Fixed
 - A subagent task whose model's provider the parent session knows but has no credential for now fails at once with `Model openai-codex/gpt-6.2-sol has no usable credential` instead of starting a child that waits forever on a request it cannot send. A fallback model with a credential runs instead when the agent lists one. (#84)
