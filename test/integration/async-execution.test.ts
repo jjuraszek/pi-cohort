@@ -3581,6 +3581,28 @@ ${mockScript}`);
 		}
 	});
 
+	for (const mode of ["single", "chain"]) {
+		it(`publishes the credentialed fallback as the background ${mode} model`, { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, async () => {
+			mockPi.onCall({ output: "Done" });
+			const id = `async-credentialed-${mode}-${Date.now().toString(36)}`;
+			const worker = makeAgent("worker", { model: "openai-codex/gpt-6.2-sol:low", fallbackModels: ["anthropic/claude-sonnet-4"], thinking: "low" });
+			const params = {
+				ctx: { pi: { events: { emit() {} } }, cwd: tempDir, currentSessionId: "session-1", uncredentialedProviders: ["openai-codex"] },
+				availableModels: [{ provider: "anthropic", id: "claude-sonnet-4", fullId: "anthropic/claude-sonnet-4" }],
+				artifactConfig: { enabled: false }, shareEnabled: false, maxSubagentDepth: 2,
+			};
+			const step = { agent: "worker", task: "Do work" };
+			const started = mode === "single"
+				? executeAsyncSingle(id, { ...params, ...step, agentConfig: worker })
+				: executeAsyncChain(id, { ...params, chain: [step], agents: [worker] });
+			assert.equal(started.details.asyncId, id, started.content[0]?.text);
+			const config = JSON.parse(fs.readFileSync(typesMod!.getAsyncConfigPath(id), "utf8"));
+			await waitForAsyncResultFile(id);
+			assert.equal(config.steps[0].model, "anthropic/claude-sonnet-4:low");
+			assert.deepEqual(config.steps[0].modelCandidates, ["anthropic/claude-sonnet-4:low"]);
+		});
+	}
+
 	it("returns a tool error when the async runner process cannot spawn", { skip: !isAsyncAvailable() ? "jiti not available" : undefined }, () => {
 		const runtime = { ...mockPi.runtime, nodeExecPath: path.join(tempDir, "missing-node") };
 		{
