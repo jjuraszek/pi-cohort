@@ -609,6 +609,8 @@ export interface AsyncStartedEvent {
 	nestedRoute?: NestedRouteInfo;
 }
 
+export type ChildBackend = "undecided" | "native" | "external";
+
 export interface AsyncStatus {
 	runtime?: PiRuntimeIdentity;
 	error?: string;
@@ -636,6 +638,7 @@ export interface AsyncStatus {
 	steps?: Array<{
 		id: string;
 		agent: string;
+		backend?: ChildBackend;
 		phase?: string;
 		label?: string;
 		outputName?: string;
@@ -770,7 +773,7 @@ export interface SubagentState {
 		toolCount?: number;
 		nestedRoute?: NestedRouteInfo;
 		nestedChildren?: NestedRunSummary[];
-		children: Map<string, { agent: string; label?: string; index: number; state: "pending" | "running" | "completed" | "failed" | "interrupted"; stopRequested?: true; interrupt?: () => boolean }>;
+		children: Map<string, { agent: string; label?: string; index: number; backend?: ChildBackend; progress?: AgentProgress; state: "pending" | "running" | "completed" | "failed" | "interrupted"; stopRequested?: true; interrupt?: () => boolean }>;
 		stopping?: true;
 		interrupt?: (targetId?: string) => boolean;
 	}>;
@@ -823,6 +826,7 @@ export const SUBAGENT_CONTROL_EVENT = "subagent:control-event";
 
 export interface RunSyncOptions {
 	id: string;
+	onBackend?: (backend: ChildBackend) => void;
 	label?: string;
 	runtime: PiRuntimeIdentity;
 	cwd?: string;

@@ -478,7 +478,8 @@ Codemode: not callable from scripts - call \`subagent\` directly, as its own too
 	};
 
 	pi.registerTool(tool);
-	registerSlashCommands(pi, state);
+	let checkGeneration = 0;
+	registerSlashCommands(pi, state, () => checkGeneration);
 
 	const controlNoticeSeenStoreKey = "__piSubagentVisibleControlNotices";
 	const unsubscribeNotify = registerSubagentNotify(pi);
@@ -564,6 +565,7 @@ Codemode: not callable from scripts - call \`subagent\` directly, as its own too
 	});
 
 	pi.on("session_shutdown", () => {
+		checkGeneration++;
 		for (const unsubscribe of eventUnsubscribes) {
 			try {
 				unsubscribe();

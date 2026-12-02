@@ -20,6 +20,7 @@ import {
 	type ArtifactPaths,
 	type AsyncParallelGroupStatus,
 	type AsyncStatus,
+	type ChildBackend,
 	type ChainOutputMap,
 	type StopRecord,
 	type ModelAttempt,
@@ -269,6 +270,7 @@ function appendRecentStepOutput(step: RunnerStatusStep, lines: string[]): void {
 }
 
 function resetStepLiveDetail(step: RunnerStatusStep): void {
+	step.backend = "undecided";
 	step.currentTool = undefined;
 	step.currentToolArgs = undefined;
 	step.currentToolStartedAt = undefined;
@@ -779,6 +781,7 @@ function writeRunLog(
 /** Internal context for one detached-runner leaf. */
 export interface SingleStepContext {
 	childId: string;
+	onBackend?: (backend: ChildBackend) => void;
 	isStopping?: () => boolean;
 	parentPath?: NestedPathEntry[];
 	jobCwd?: string;
@@ -865,6 +868,7 @@ async function runSingleStepAttempts(
 		if (!(error instanceof ChainOutputValidationError)) throw error;
 		return { agent: step.agent, output: error.message, exitCode: 1, error: error.message, sessionFile: step.sessionFile };
 	}
+	ctx.onBackend?.("undecided");
 	let backendSelection: import("../../execution-backend/selection.ts").ExecutionBackendSelectionResult;
 	try {
 		const unitConfig = resolveExtensionConfig(childCwd);
@@ -876,6 +880,7 @@ async function runSingleStepAttempts(
 			userConfig: { executionBackend: unitConfig.executionBackend ?? jobPreference },
 			preparation: ctx.executionBackendCoordinator,
 		});
+		ctx.onBackend?.(backendSelection.selection.kind);
 	} catch (error) {
 		const message = error instanceof ExecutionBackendReloadError
 			? error.message
@@ -1802,6 +1807,11 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		writeAtomicJson(statusPath, statusPayload);
 		emitNestedSelfEvent(statusPayload.state === "running" || statusPayload.state === "queued" ? "subagent.nested.updated" : "subagent.nested.completed");
 	};
+	const publishBackend = (index: number, backend: ChildBackend): void => {
+		if (statusPayload.steps[index].backend === backend) return;
+		statusPayload.steps[index].backend = backend;
+		writeStatusPayload();
+	};
 	const markDynamicGraphGroup = (stepIndex: number, status: "completed" | "failed" | "running", error?: string, acceptance?: import("../../shared/types.ts").AcceptanceLedger): void => {
 		const groupNode = statusPayload.workflowGraph?.nodes.find((node) => node.id === `step-${stepIndex}`);
 		if (!groupNode) return;
@@ -2307,6 +2317,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				writeStatusPayload();
 				appendJsonl(eventsPath, JSON.stringify({ type: "subagent.step.started", ts: taskStartTime, runId: id, stepIndex: fi, agent: task.agent }));
 				const singleResult = await runSingleStep(task, {
+					onBackend: (backend) => publishBackend(fi, backend),
 					childId: statusPayload.steps[fi].id!,
 					isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[fi].id!)?.stopRequested === true,
 					parentPath: config.nestedSelf?.path,
@@ -2608,6 +2619,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 						const { taskForRun, taskCwd } = prepareParallelTaskRun(task, cwd, worktreeSetup, taskIdx, groupCwd);
 
 						const singleResult = await runSingleStep(taskForRun, {
+							onBackend: (backend) => publishBackend(fi, backend),
 							childId: statusPayload.steps[fi].id!,
 							isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[fi].id!)?.stopRequested === true,
 							parentPath: config.nestedSelf?.path,
@@ -2781,6 +2793,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			}));
 
 			const singleResult = await runSingleStep(seqStep, {
+				onBackend: (backend) => publishBackend(flatIndex, backend),
 				childId: statusPayload.steps[flatIndex].id!,
 				isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[flatIndex].id!)?.stopRequested === true,
 				parentPath: config.nestedSelf?.path,

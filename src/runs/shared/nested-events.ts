@@ -8,6 +8,8 @@ import {
 	RESULTS_DIR,
 	TEMP_ROOT_DIR,
 	type AsyncJobState,
+	type AgentProgress,
+	type ChildBackend,
 	type AsyncStatus,
 	type NestedRouteInfo,
 	type NestedRunSummary,
@@ -69,15 +71,21 @@ type ForegroundOwner = SubagentState["foregroundControls"] extends Map<string, i
 export function createForegroundChild(owner: ForegroundOwner | undefined, agent: string, label: string | undefined, index: number): string {
 	const id = randomUUID();
 	if (owner) {
-		owner.children.set(id, { agent, label, index, state: "pending" });
+		owner.children.set(id, { agent, label, index, state: "pending", backend: "undecided" });
 		updateForegroundChild(owner, id, { status: "pending" });
 	}
 	return id;
 }
 
-export function updateForegroundChild(owner: ForegroundOwner | undefined, id: string, fields: Partial<NestedStepSummary>): void {
+export function setForegroundBackend(owner: ForegroundOwner | undefined, id: string, backend: ChildBackend): void {
+	const child = owner?.children.get(id);
+	if (child) child.backend = backend;
+}
+
+export function updateForegroundChild(owner: ForegroundOwner | undefined, id: string, fields: Partial<NestedStepSummary>, progress?: AgentProgress): void {
 	const child = owner?.children.get(id);
 	if (!owner || !child) return;
+	if (progress) child.progress = progress;
 	if (fields.index !== undefined) child.index = fields.index;
 	if (fields.status) child.state = fields.status === "complete" ? "completed" : fields.status === "paused" ? "interrupted" : fields.status;
 	const route = owner.nestedRoute;

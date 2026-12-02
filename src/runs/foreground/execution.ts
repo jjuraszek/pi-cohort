@@ -779,6 +779,7 @@ async function runOwnedSync(
 		}
 
 		const childCwd = options.cwd ?? runtimeCwd;
+		options.onBackend?.("undecided");
 		let backendSelection: ExecutionBackendSelectionResult;
 		try {
 			const selection = await Promise.race([
@@ -790,6 +791,7 @@ async function runOwnedSync(
 			]);
 			if (capElapsedMs !== undefined) return failedResult(agentName, task, capError());
 			backendSelection = selection!;
+			options.onBackend?.(backendSelection.selection.kind);
 		} catch (error) {
 			if (capElapsedMs !== undefined) return failedResult(agentName, task, capError());
 			return failedResult(agentName, task, error instanceof Error ? error.message : String(error));

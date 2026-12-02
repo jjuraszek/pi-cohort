@@ -48,7 +48,7 @@ import { blockedLine } from "../shared/completion-guard.ts";
 import { compactForegroundDetails, getSingleResultOutput, mapConcurrent, readStatus, resolveChildCwd } from "../../shared/utils.ts";
 import { resolveSubagentResultStatus } from "../shared/result-children.ts";
 import { buildRevivedAsyncTask, resolveAsyncResumeTarget } from "../background/async-resume.ts";
-import { hasLiveNestedDescendants, createForegroundChild, updateForegroundChild, projectNestedEvents, nestedResultsPath, createNestedRoute, readNestedControlResults, resolveInheritedNestedRouteFromEnv, resolveNestedAsyncDir, resolveNestedParentAddressFromEnv, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedRunResolutionScope } from "../shared/nested-events.ts";
+import { hasLiveNestedDescendants, createForegroundChild, updateForegroundChild, setForegroundBackend, projectNestedEvents, nestedResultsPath, createNestedRoute, readNestedControlResults, resolveInheritedNestedRouteFromEnv, resolveNestedAsyncDir, resolveNestedParentAddressFromEnv, updateForegroundNestedProjection, writeNestedControlRequest, writeNestedEvent, type NestedRunResolutionScope } from "../shared/nested-events.ts";
 import { updateNestedStopInventory, resolveSubagentRunId, type ResolvedSubagentRunId, type ResolvedStopTarget } from "../background/run-id-resolver.ts";
 import { formatNestedRunStatusLines } from "../shared/nested-render.ts";
 import { inspectSubagentStatus } from "../background/run-status.ts";
@@ -1497,6 +1497,7 @@ async function runForegroundParallelTasks(input: ForegroundParallelRunInput): Pr
 			return true;
 		});
 		return runSync(input.ctx.cwd, input.agents, task.agent, taskText, {
+			onBackend: (backend) => setForegroundBackend(input.foregroundControl, id, backend),
 			id,
 			label: task.label,
 			runtime: input.runtime,
@@ -1532,7 +1533,7 @@ async function runForegroundParallelTasks(input: ForegroundParallelRunInput): Pr
 			forwardedFlags: input.forwardedFlags,
 			projectTrust: input.projectTrust,
 			onUpdate: (progressUpdate) => {
-				updateForegroundChild(input.foregroundControl, id, { ...progressUpdate.details?.progress?.[0], status: "running" });
+				updateForegroundChild(input.foregroundControl, id, { ...progressUpdate.details?.progress?.[0], status: "running" }, progressUpdate.details?.progress?.[0]);
 				const stepResults = progressUpdate.details?.results || [];
 				const stepProgress = progressUpdate.details?.progress || [];
 				if (input.foregroundControl && stepProgress.length > 0) {
@@ -2055,7 +2056,7 @@ async function runSinglePath(data: ExecutionContextData, deps: CallExecutorDeps)
 	});
 
 	const forwardSingleUpdate = (update: AgentToolResult<Details>) => {
-		updateForegroundChild(foregroundControl, id, { ...update.details?.progress?.[0], status: "running" });
+		updateForegroundChild(foregroundControl, id, { ...update.details?.progress?.[0], status: "running" }, update.details?.progress?.[0]);
 		if (foregroundControl) {
 			const firstProgress = update.details?.progress?.[0];
 			foregroundControl.currentAgent = params.agent;
@@ -2076,6 +2077,7 @@ async function runSinglePath(data: ExecutionContextData, deps: CallExecutorDeps)
 	};
 
 	const r = await runSync(ctx.cwd, agents, params.agent!, task, {
+		onBackend: (backend) => setForegroundBackend(foregroundControl, id, backend),
 		id,
 		label: params.label,
 		runtime: data.runtime,

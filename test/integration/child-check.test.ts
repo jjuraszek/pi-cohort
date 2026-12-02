@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { it, type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { SubagentState } from "../../src/shared/types.ts";
+import { updateBackgroundStopInventory } from "../../src/runs/background/run-id-resolver.ts";
+import { ASYNC_DIR, type AsyncStatus, type SubagentState } from "../../src/shared/types.ts";
 import { registerSlashCommands } from "../../src/slash/slash-commands.ts";
 import { makeParentSessionCtx } from "../support/helpers.ts";
 
-it("bare /child-check notifies without calling the model or saving a card in an empty session", async (t) => {
+function setup(t: TestContext) {
 	const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 	const appendEntry = t.mock.fn();
 	const pi = {
@@ -21,15 +25,105 @@ it("bare /child-check notifies without calling the model or saving a card in an 
 	const check = commands.get("child-check");
 	assert.ok(check, "register /child-check");
 	const notices: string[] = [];
-	const complete = t.mock.fn();
+	const complete = t.mock.fn(async () => ({ content: [{ type: "text", text: "Progressing\nIt is checking the result." }], stopReason: "stop" }));
 	const ctx = {
 		...session, hasUI: true,
 		ui: { notify: (message: string) => notices.push(message), setStatus() {} },
 		modelRegistry: { ...session.modelRegistry, complete },
 	};
-	await check.handler("", ctx as Parameters<typeof check.handler>[1]);
+	return { state, notices, complete, appendEntry, completions: (prefix: string) => check.getArgumentCompletions?.(prefix), check: (args = "") => check.handler(args, ctx as Parameters<typeof check.handler>[1]) };
+}
+
+it("bare /child-check notifies without calling the model or saving a card in an empty session", async (t) => {
+	const { check, notices, complete, appendEntry } = setup(t);
+	await check();
 	assert.equal(notices.length, 1);
 	assert.match(notices[0], /no inspectable .*child.*running/i);
 	assert.equal(complete.mock.callCount(), 0);
 	assert.equal(appendEntry.mock.callCount(), 0);
 });
+
+it("a child id selects one assessment or answers its question; invalid questions never call the model", async (t) => {
+	const { state, check, complete, appendEntry, notices } = setup(t);
+	const child = { agent: "worker", backend: "native", state: "running" };
+	state.foregroundControls.set("group", { runId: "group", mode: "parallel", children: new Map([["abcd1234", child], ["abcd4567", child]]) });
+	for (const [args, notice] of [["is it stuck", /question needs a child id/i], ["what is it doing", /question needs a child id/i],
+		["is", /too short/i], ["abcd why?", /ambiguous/i]] as const) {
+		await check(args);
+		assert.match(notices.at(-1)!, notice);
+		if (args.includes(" ")) assert.match(notices.at(-1)!, /abcd12 worker/);
+	}
+	assert.equal(complete.mock.callCount(), 0);
+	await check("abcd1234");
+	const assessment = appendEntry.mock.calls[0].arguments[1];
+	assert.deepEqual(assessment.children.map((c) => [c.id, c.label]), [["abcd1234", "Progressing"]]);
+	complete.mock.mockImplementation(async () => ({ stopReason: "stop", content: [{ type: "text", text: "It is reading the file." }] }));
+	await check("abcd4    Which  file?  ");
+	const answer = appendEntry.mock.calls[1].arguments[1];
+	assert.equal(answer.question, "Which  file?");
+	assert.deepEqual(answer.children.map((c) => [c.id, c.text, c.label]), [["abcd4567", "It is reading the file.", undefined]]);
+	assert.match(complete.mock.calls[1].arguments[1].messages[0].content, /Which  file\?/);
+});
+
+it("completion and id resolution use fresh status from this session, even before a reopened session tracks its jobs", async (t) => {
+	const { state, check, complete, completions, notices } = setup(t);
+	const writeRun = (id: string, sessionId: string, steps: unknown[]) => {
+		const dir = path.join(ASYNC_DIR, id);
+		fs.mkdirSync(dir, { recursive: true });
+		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+		fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ runId: id, sessionId, state: "running", steps }));
+		return dir;
+	};
+	const child = { agent: "writer", label: "docs", backend: "native", status: "running" };
+	const dir = writeRun("session-run", state.currentSessionId, [{ ...child, id: "aaaa12-live" }, { ...child, id: "aaaa12-ended", status: "complete" }]);
+	writeRun("foreign-run", "another-session", [{ ...child, id: "for000-child" }]);
+	assert.deepEqual(completions("aa"), [{ value: "aaaa12-l", label: "aaaa12-l writer - docs" }]);
+	state.asyncJobs.set("session-run", { asyncId: "session-run", asyncDir: dir, status: "running" });
+	updateBackgroundStopInventory(dir, { runId: "session-run", state: "running", steps: [{ ...child, id: "aaaa12-ended" }] } as AsyncStatus, 0);
+	assert.deepEqual(completions(""), [{ value: "aaaa12-l", label: "aaaa12-l writer - docs" }]);
+	for (const id of ["session-run", "for000", "unknown"]) {
+		await check(id);
+		assert.match(notices.at(-1)!, /no child of this session matches.*\naaaa12-l writer/i);
+	}
+	await check("aaaa12-ended");
+	assert.match(notices.at(-1)!, /complete/i);
+	assert.equal(complete.mock.callCount(), 0);
+	await check("aaaa12-l");
+	assert.equal(complete.mock.callCount(), 1);
+});
+
+for (const mode of ["foreground", "background", "both"]) {
+	it(`bare /child-check assesses each running native child: ${mode}`, async (t) => {
+		const { state, check, complete, appendEntry, notices } = setup(t);
+		const children = new Map();
+		if (mode !== "background") children.set("ffff00-child", { agent: "scout", backend: "native", state: "running" });
+		children.set("external-child", { agent: "external", backend: "external", state: "running" });
+		children.set("undecided-child", { agent: "routing", state: "running" });
+		state.foregroundControls.set("fg", { runId: "fg", mode: "single", children,
+			nestedRoute: { rootRunId: "fg", eventSink: "nested-events" },
+			nestedChildren: [{ id: "nested-run", steps: [{ id: "nested-child", agent: "nested", status: "running" }] }],
+		});
+		const asyncDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-"));
+		t.after(() => fs.rmSync(asyncDir, { recursive: true, force: true }));
+		state.asyncJobs.set("bg", { asyncId: "bg", asyncDir, status: "running" });
+		const steps = [{ id: "ended-child", agent: "done", backend: "native", status: "complete" }];
+		if (mode !== "foreground") steps.push({ id: "bbbb00-child", agent: "writer", backend: "native", status: "running" });
+		fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify({ runId: "bg", sessionId: state.currentSessionId, steps }));
+		await check();
+		assert.equal(appendEntry.mock.callCount(), 1);
+		const [type, data] = appendEntry.mock.calls[0].arguments;
+		assert.equal(type, "pi-cohort:child-check:v1");
+		assert.deepEqual(data.children.map(({ id, agent, mode, label, text }) => [id, agent, mode, label, text]), [
+			...(mode !== "background" ? [["ffff00-child", "scout", "foreground", "Progressing", "It is checking the result."]] : []),
+			...(mode !== "foreground" ? [["bbbb00-child", "writer", "background", "Progressing", "It is checking the result."]] : []),
+		]);
+		if (mode === "both") {
+			for (const [id, notice] of [["nested-child", /nested children are not supported/i], ["external-child", /external backend.*not supported/i], ["undecided-child", /still being routed.*try again/i]] as const) {
+				await check(id);
+				assert.match(notices.at(-1)!, notice);
+			}
+			assert.equal(appendEntry.mock.callCount(), 1);
+		}
+		assert.equal(complete.mock.callCount(), data.children.length);
+	});
+}
