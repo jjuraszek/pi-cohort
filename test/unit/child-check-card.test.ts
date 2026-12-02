@@ -22,11 +22,14 @@ function draw(data: CustomEntry<ChildCheckEntry> = entry, expanded = false) {
 }
 
 it("redraws a saved child check from JSON without live state or terminal controls", () => {
+	const checkedAt = new Date(entry.data.checkedAt);
+	const checkTime = `Checked on ${checkedAt.toLocaleDateString()} at ${checkedAt.toLocaleTimeString()}.`;
 	for (const expanded of [false, true]) {
 		const lines = draw(entry, expanded);
 		assert.deepEqual(draw(JSON.parse(JSON.stringify(entry)), expanded), lines);
 		assert.doesNotMatch(lines.join("\n"), /\x1b\[2J|\x07/);
 		const text = lines.map(s => stripVTControlCharacters(s).trimEnd()).join("\n");
+		assert.ok(text.includes(checkTime), text);
 		assert.match(text, /^\*\*scout\*\* abcdef-full$/m);
 		assert.match(text, /^Observed$[\s\S]*foreground child, running[\s\S]*bash[\s\S]*1\.2s[\s\S]*100ms before the check/im);
 		assert.match(text, /# literal\n    still literal\n\*\*five\*\*/);
