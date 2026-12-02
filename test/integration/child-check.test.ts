@@ -224,14 +224,15 @@ it("drops fence delimiters and keeps ordinary list text", async (t) => {
 	}
 });
 
-it("completions clean display fields without changing the child lookup value", async (t) => {
+it("completions omit unsafe id prefixes and clean the remaining display fields", async (t) => {
 	const { state, check, completions, appendEntry } = setup(t);
-	const id = "abcd\x07ef-child";
-	state.foregroundControls.set("group", { runId: "group", mode: "single", children: new Map([
-		[id, { agent: "writer\x1b[2J\r2", label: "docs\x07\r\nabcdef reviewer", backend: "native", state: "running" }],
+	const id = "abcdef-child";
+	const child = { agent: "writer\x1b[2J\r2", label: "docs\x07\r\nabcdef reviewer", backend: "native", state: "running" };
+	state.foregroundControls.set("group", { runId: "group", mode: "parallel", children: new Map([
+		["abcd\x07ef-child", child], [id, child],
 	]) });
-	const value = "abcd\x07e";
-	assert.deepEqual(completions(""), [{ value, label: "abcde writer 2 - docs abcdef reviewer" }]);
+	const value = "abcdef";
+	assert.deepEqual(completions(""), [{ value, label: "abcdef writer 2 - docs abcdef reviewer" }]);
 	await check(value);
 	assert.equal(appendEntry.mock.calls[0].arguments[1].children[0].id, id);
 });

@@ -63,7 +63,7 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			const targets = listCheckTargets(state);
 			return targets.filter(isInspectable).flatMap((child) => {
 				const value = uniqueStopPrefix(child.id, targets);
-				return value !== child.id && value.startsWith(prefix)
+				return value !== child.id && value.startsWith(prefix) && stripTerminalControls(value, "space") === value
 					? [{ value, label: displayChild(value, child.agent, child.label) }] : [];
 			});
 		},
