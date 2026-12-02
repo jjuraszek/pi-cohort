@@ -3,9 +3,9 @@
 base: fe68005b2ae971ee51909b4fbeb91e4edfafcebb
 verification: env -u PI_CODING_AGENT_DIR npm run test:all
 checks: commands
-iterations: 7
+iterations: 8
 allowance: 10
-returned: 7 | home | a69754eb8d8f11a1441600b5ea875183ec336361
+returned: 11 | home | ca4cca158eb55c1d3e36c2c3b22f8d13d3a92453
 
 | row | status | attempts | evidence |
 |---|---|---|---|
@@ -19,7 +19,7 @@ returned: 7 | home | a69754eb8d8f11a1441600b5ea875183ec336361
 | 8 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 4 passed; empty session notified without a call or entry |
 | 9 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 6 passed; completion and id resolution used fresh session-owned steps, not cached state |
 | 10 | done | 0 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 5 passed; nested, external and routing-pending ids got distinct notices without model calls |
-| 11 | open | 0 | |
+| 11 | done | 1 | timeout -k 30 60 node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/integration/child-check.test.ts; 12 passed; model absence, provider failure and timeout produced per-child errors; both live children returned their expected results |
 | 12 | open | 0 | |
 
 ## Decisions
@@ -34,3 +34,4 @@ row 4 done | Child checks now draw a formatted transcript card from the saved en
 row 5 done | The card shows the selected tool call's timing and output under Observed, separate from the model's assessment, for foreground and background children. | Extend child-snapshot.test.ts to check missing or clipped evidence using its foreground progress and background event-log fixtures.
 row 6 done | Foreground and background checks give the model the assigned task, recent activity and the same observations the card shows, even between tool calls. | Use formatChildObservations to show new snapshot notes in both the card and the model input.
 row 7 done | Child checks now report missing evidence, distinguish clipped history from clipped tool output, and say when a child ended while the model was answering. | Use appendRecentOutput in both runners to keep the same history limits and record when either limit drops lines.
+row 11 done | Child checks use the session model and save errors per child, even when a provider ignores the deadline, without losing other assessments or changing either child's result. | Use the parallel fixture in child-check.test.ts to exercise mixed assessment outcomes while both children run.

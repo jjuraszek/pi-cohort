@@ -112,15 +112,15 @@ it("completion and id resolution use fresh status from this session, even before
 	assert.equal(complete.mock.callCount(), 1);
 });
 
-it("checking a live child in a saved session leaves the caller and the child's result untouched", async (t) => {
+it("checking live children leaves their results untouched, even when one assessment fails", async (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "live-check-"));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-	const { ctx, state, pi, check, appendEntry } = setup(t, root);
+	const { ctx, state, pi, check, appendEntry, complete } = setup(t, root);
 	ctx.sessionManager.getSessionFile = () => path.join(root, "parent.jsonl");
 	const mock = createMockPi();
 	mock.install();
 	t.after(() => mock.uninstall());
-	mock.onCall({ delay: 500, output: "The fixture finished normally." });
+	for (const task of ["First", "Second"]) mock.onCall({ taskIncludes: task, delay: 1000, output: `${task} result.` });
 	const executor = createSubagentExecutor({
 		captureRuntime: mock.captureRuntime, state: state as SubagentState,
 		pi: { events: pi.events, getSessionName: () => undefined },
@@ -128,12 +128,12 @@ it("checking a live child in a saved session leaves the caller and the child's r
 		expandTilde: value => value, discoverAgents: () => ({ agents: [makeAgent("scout", { completionGuard: false })] }),
 	});
 	const controller = new AbortController();
-	const pending = executor.execute("live-check", { agent: "scout", task: "Return the fixture result", async: false }, controller.signal, undefined,
+	const pending = executor.execute("live-check", { tasks: ["First", "Second"].map(task => ({ agent: "scout", task })), async: false, clarify: false }, controller.signal, undefined,
 		{ ...makeMinimalCtx(root), sessionManager: ctx.sessionManager });
 	try {
 		const deadline = Date.now() + 5000;
-		while (!mock.callCount() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
-		assert.equal(mock.callCount(), 1);
+		while (mock.callCount() < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+		assert.equal(mock.callCount(), 2);
 		const [control] = state.foregroundControls.values();
 		const [[id, child]] = control.children;
 		const interruptChild = t.mock.method(child, "interrupt");
@@ -146,9 +146,27 @@ it("checking a live child in a saved session leaves the caller and the child's r
 		}
 		assert.equal(appendEntry.mock.callCount(), 3, "all three checks saved results mid-run");
 		for (const spy of [interruptChild, interruptRun, requests, pi.sendMessage, pi.sendUserMessage]) assert.equal(spy.mock.callCount(), 0);
+		const model = ctx.model;
+		ctx.model = undefined;
+		const calls = complete.mock.callCount();
+		await check();
+		assert.equal(complete.mock.callCount(), calls);
+		const missing = appendEntry.mock.calls.at(-1)!.arguments[1].children;
+		assert.deepEqual(missing.map(c => c.id), [...control.children.keys()]);
+		for (const c of missing) {
+			assert.equal(c.state, "running");
+			assert.match(c.error, /no model is selected/i);
+		}
+		ctx.model = model;
+		complete.mock.mockImplementationOnce(async () => { throw new Error("Provider unavailable."); });
+		await check();
+		const [failed, succeeded] = appendEntry.mock.calls.at(-1)!.arguments[1].children;
+		assert.match(failed.error, /Provider unavailable/);
+		assert.equal(succeeded.label, "Progressing");
+		assert.equal(complete.mock.callCount(), calls + 2);
+		for (const call of complete.mock.calls) assert.equal(call.arguments[0], model);
 		const result = await pending;
-		assert.equal(result.details.results[0].finalOutput, "The fixture finished normally.");
-		assert.equal(result.details.results[0].exitCode, 0);
+		assert.deepEqual(result.details.results.map(r => [r.exitCode, r.finalOutput]), [[0, "First result."], [0, "Second result."]]);
 	} finally {
 		controller.abort();
 		await pending;
@@ -215,6 +233,26 @@ for (const mode of ["foreground", "background"] as const) it(`a live ${mode} che
 		assert.equal(/earlier recent activity was cut/i.test(child.notes.join(" ")), !active);
 		if (!active) assert.match(child.recentTools.join("\n"), /bash/);
 	}
+});
+
+it("saves an error at the assessment deadline without waiting for a stalled provider", async (t) => {
+	const { state, check, complete, appendEntry } = setup(t);
+	state.foregroundControls.set("group", { runId: "group", mode: "single", children: new Map([["slow-child", { agent: "worker", backend: "native", state: "running" }]]) });
+	const deadline = new AbortController();
+	t.mock.method(AbortSignal, "timeout", (ms: number) => {
+		assert.equal(ms, 60_000);
+		return deadline.signal;
+	});
+	complete.mock.mockImplementation(() => new Promise(() => {}));
+	const pending = check("slow-child Is it reading?");
+	assert.equal(complete.mock.calls[0].arguments[2].signal, deadline.signal);
+	deadline.abort();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(appendEntry.mock.callCount(), 1, "save the error as soon as the deadline passes");
+	await pending;
+	const data = appendEntry.mock.calls[0].arguments[1];
+	assert.equal(data.question, "Is it reading?");
+	assert.match(data.children[0].error, /60 seconds/);
 });
 
 it("reports end states after the model returns, including removed foreground controls", async (t) => {
