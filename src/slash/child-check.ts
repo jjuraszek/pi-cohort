@@ -40,7 +40,7 @@ async function assess(ctx: ExtensionContext, child: ChildSnapshot, checkedAt: nu
 		if (reply.stopReason === "aborted" || reply.stopReason === "error") throw new Error(reply.errorMessage || "The assessment did not finish.");
 		const lines = reply.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").split(/\r\n|\r|\n/)
 			.filter((line) => !isFenceDelimiter(line)).join("\n").trim();
-		if (!lines) throw new Error("The model returned no text.");
+		if (!stripTerminalControls(lines).trim()) throw new Error("The model returned no text.");
 		if (question) return { ...child, text: lines };
 		const [first, ...rest] = lines.split("\n");
 		const label = labels.find((value) => value.toLowerCase() === first.trim().toLowerCase());

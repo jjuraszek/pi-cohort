@@ -175,6 +175,15 @@ it("a child id selects one assessment or answers its question; invalid questions
 	assert.equal(unlabeled.label, "Evidence insufficient");
 	assert.equal(unlabeled.text, "It is reading the file.");
 	assert.ok(unlabeled.notes.includes("The model reply named no assessment label."));
+
+	complete.mock.mockImplementation(async () => reply("\x1b[0m"));
+	for (const args of ["abcd1234", "abcd1234 Which file?"]) {
+		await t.test(`control-only reply to /child-check ${args}`, async () => {
+			await check(args);
+			const [{ id, label, text, error }] = appendEntry.mock.calls.at(-1)!.arguments[1].children;
+			assert.deepEqual([id, label, text, error], ["abcd1234", undefined, undefined, "The assessment failed: The model returned no text."]);
+		});
+	}
 });
 
 it("reports a label without displayable prose as an error without losing its sibling's assessment", async (t) => {
