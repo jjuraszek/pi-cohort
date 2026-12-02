@@ -74,11 +74,14 @@ export function dropUncredentialedModels(
 ): { candidates: string[]; error?: string } {
 	if (!uncredentialedProviders || uncredentialedProviders.length === 0) return { candidates };
 	const uncredentialed = new Set(uncredentialedProviders.map((provider) => provider.toLowerCase()));
+	const known = new Set(uncredentialed);
+	for (const model of availableModels ?? []) known.add(model.provider.toLowerCase());
+	const providers = [...known].sort((a, b) => b.length - a.length);
 	const usable = candidates.filter((candidate) => {
-		const { baseModel } = splitKnownThinkingSuffix(candidate);
-		if (!baseModel.includes("/")) return true;
-		return !uncredentialed.has(baseModel.slice(0, baseModel.indexOf("/")).toLowerCase())
-			|| (availableModels ?? []).some((entry) => entry.id === baseModel);
+		const id = splitKnownThinkingSuffix(candidate).baseModel.toLowerCase();
+		const provider = providers.find((name) => id.startsWith(`${name}/`));
+		return provider === undefined || !uncredentialed.has(provider)
+			|| (availableModels ?? []).some((entry) => entry.id.toLowerCase() === id);
 	});
 	if (usable.length > 0 || candidates.length === 0) return { candidates: usable };
 	const models = candidates.map((candidate) => splitKnownThinkingSuffix(candidate).baseModel);

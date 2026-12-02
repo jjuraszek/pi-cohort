@@ -73,10 +73,15 @@ describe("model fallback helpers", () => {
 	});
 
 	it("fails a model whose provider has no credential", () => {
-		assert.deepEqual(dropUncredentialedModels(["openai-codex/gpt-6.2-sol:low"], ["openai-codex"], availableModels), {
-			candidates: [],
-			error: "Model openai-codex/gpt-6.2-sol has no usable credential",
-		});
+		for (const [provider, candidate, baseModel] of [
+			["OpenAI-Codex", "openai-codex/gpt-6.2-sol:low", "openai-codex/gpt-6.2-sol"],
+			["https://gateway.example/v1", "https://gateway.example/v1/model-x", "https://gateway.example/v1/model-x"],
+		]) {
+			assert.deepEqual(dropUncredentialedModels([candidate], [provider], availableModels), {
+				candidates: [],
+				error: `Model ${baseModel} has no usable credential`,
+			});
+		}
 	});
 
 	it("names every candidate when none has a credential", () => {
@@ -99,11 +104,14 @@ describe("model fallback helpers", () => {
 	});
 
 	it("accepts a slashed id the registry serves from a credentialed provider", () => {
-		const withSlashedId = [...availableModels, { provider: "nebius", id: "zai-org/GLM-5.1-FP8", fullId: "nebius/zai-org/GLM-5.1-FP8" }];
-		assert.deepEqual(
-			dropUncredentialedModels(["zai-org/GLM-5.1-FP8:high"], ["zai-org"], withSlashedId).candidates,
-			["zai-org/GLM-5.1-FP8:high"],
-		);
+		for (const [candidate, uncredentialed, provider, id] of [
+			["zai-org/GLM-5.1-FP8:high", "zai-org", "nebius", "zai-org/GLM-5.1-FP8"],
+			["zai-org/glm-5.1-fp8:high", "zai-org", "nebius", "zai-org/GLM-5.1-FP8"],
+			["acme/gateway/m", "acme", "acme/gateway", "m"],
+		]) {
+			const models = [...availableModels, { provider, id, fullId: `${provider}/${id}` }];
+			assert.deepEqual(dropUncredentialedModels([candidate], [uncredentialed], models), { candidates: [candidate] });
+		}
 	});
 
 	it("leaves bare ids to pi and checks nothing without uncredentialed providers", () => {
