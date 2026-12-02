@@ -1,5 +1,7 @@
 # Stop any subagent by the short id its row starts with
 
+> **Superseded by:** [doc/specs/2026-12-02-gh-83-child-check-command.md](./2026-12-02-gh-83-child-check-command.md) - the `/interrupt-child` command name only (now `/child-interrupt`)
+
 **Ticket:** [#62](https://github.com/jjuraszek/pi-cohort/issues/62)
 **Goal:** Every row that draws one subagent starts with a six-character id; `/interrupt-child <id>` and `subagent({ action: "interrupt", id })` stop that subagent and everything below it, at any nesting depth, with no index anywhere in the stop path.
 **Amend-grant:** every later spec amendment in this flow (corrected facts, paths, verification lines, and scope, acceptance-criteria, or public-contract edits alike) applies without asking; only a redraw (changed problem statement, component added, removed, or re-bounded) still stops for you, and the grant never stands in for a spec approval.; fund 4 fix rounds
