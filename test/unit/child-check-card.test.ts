@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme, type CustomEntry, type ExtensionAPI, type ExtensionCommandContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import type { ChildCheckEntry, SubagentState } from "../../src/shared/types.ts";
 import { registerChildCheck } from "../../src/slash/child-check.ts";
 import { renderChildCheck } from "../../src/tui/child-check-card.ts";
@@ -71,6 +72,19 @@ it("saves and draws a Markdown-like model reply as literal prose", async (t) => 
 	assert.deepEqual(lines.slice(assessment + 2), prose);
 	assert.match(lines.join("\n"), /^# literal\n    still literal\n\*\*five\*\*$/m);
 	assert.ok(lines.includes("# inspect *this*"), lines.join("\n"));
+});
+
+it("fits wide output to a narrow card and restores it when the card widens", () => {
+	const wide = "\u754c";
+	const data = { ...entry, data: { ...entry.data, children: [{ ...child, recentOutput: [], output: [wide] }] } };
+	for (const expanded of [false, true]) {
+		const card = renderChildCheck(data, { expanded, keyText: () => "", keyHint: () => "" }, theme)!;
+		for (const width of [1, 0, 2]) {
+			const lines = card.render(width);
+			assert.ok(lines.every(line => visibleWidth(line) <= width), `row exceeds ${width} cells (expanded: ${expanded})`);
+			if (width > 0) assert.ok(lines.includes(width === 1 ? "?" : wide));
+		}
+	}
 });
 
 it("caps the fallback preview at three wrapped rows and keeps a failed question under Answer", () => {

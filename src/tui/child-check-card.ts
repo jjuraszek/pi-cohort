@@ -13,26 +13,34 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 function wrapLiteral(text: string, width: number): string[] {
 	const rows: string[] = [];
 	for (const line of text.split("\n")) {
-		let start = 0;
+		let row = "";
 		let columns = 0;
-		for (const { index, segment } of graphemes.segment(line)) {
+		for (const { segment } of graphemes.segment(line)) {
 			const size = visibleWidth(segment);
-			if (columns > 0 && columns + size > width) {
-				rows.push(line.slice(start, index));
-				start = index;
+			const cells = size > width ? 1 : size;
+			if (columns + cells > width) {
+				rows.push(row);
+				row = "";
 				columns = 0;
 			}
-			columns += size;
+			row += size > width ? "?" : segment;
+			columns += cells;
 		}
-		rows.push(line.slice(start));
+		rows.push(row);
 	}
 	return rows;
+}
+
+class ChildCheckCard extends Container {
+	render(width: number): string[] {
+		return width > 0 ? super.render(width) : [];
+	}
 }
 
 export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expanded }, theme) => {
 	const data = entry.data;
 	if (!data) return undefined;
-	const card = new Container();
+	const card = new ChildCheckCard();
 	const mdTheme = getMarkdownTheme();
 	const markdown = (source: string) => card.addChild(new Markdown(source, 0, 0, mdTheme));
 	const section = (name: string) => {
