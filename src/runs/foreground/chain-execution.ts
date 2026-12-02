@@ -346,11 +346,11 @@ async function runParallelChainTasks(input: ParallelChainRunInput): Promise<Sing
 				forwardedFlags: input.forwardedFlags,
 				projectTrust: input.projectTrust,
 				onUpdate: (progressUpdate) => {
-						updateForegroundChild(input.foregroundControl, id, { status: "running" }, progressUpdate.details?.progress?.[0]);
 						const stepResults = progressUpdate.details?.results || [];
 						const stepProgress = progressUpdate.details?.progress || [];
-						if (input.foregroundControl && stepProgress.length > 0) {
-							const current = stepProgress[0];
+						const current = stepProgress[0];
+						updateForegroundChild(input.foregroundControl, id, { status: current?.status ?? "running" }, current);
+						if (input.foregroundControl && current) {
 							input.foregroundControl.currentAgent = task.agent;
 							input.foregroundControl.currentIndex = input.globalTaskIndex + taskIndex;
 							input.foregroundControl.currentActivityState = current?.activityState;

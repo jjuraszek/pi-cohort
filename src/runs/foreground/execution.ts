@@ -605,8 +605,8 @@ async function runSingleAttempt(
 			finish(1);
 		});
 
-		// The owner can still hold the previous attempt's final snapshot.
-		fireUpdate();
+		// A fallback replaces the previous attempt's final snapshot before its first event.
+		if (shared.attemptNotes.length > 0) fireUpdate();
 
 		if (options.signal) {
 			const kill = () => {
