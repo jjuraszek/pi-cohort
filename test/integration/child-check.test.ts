@@ -179,14 +179,22 @@ it("drops fence delimiters and keeps ordinary list text", async (t) => {
 	const { state, check, complete, appendEntry } = setup(t);
 	state.foregroundControls.set("group", { runId: "group", mode: "single", children: new Map([["live-child", { agent: "worker", backend: "native", state: "running" }]]) });
 	const listLine = `-${" ".repeat(10)}`.repeat(8) + "It is still reading.";
-	complete.mock.mockImplementation(async () => reply([
-		"Progressing", "```text", "The tool is open.", "```", "~~~~", "Output is arriving.", "~~~~",
-		"> 1. > - ```", "The file is available.", "> 2) ~~~", listLine,
-	].join("\n")));
-	await check("live-child");
-	const [child] = appendEntry.mock.calls[0].arguments[1].children;
-	assert.equal(child.label, "Progressing");
-	assert.equal(child.text, ["The tool is open.", "Output is arriving.", "The file is available.", listLine].join("\n"));
+	for (const { name, input, text } of [
+		{
+			name: "LF-delimited fences and list text",
+			input: ["Progressing", "```text", "The tool is open.", "```", "~~~~", "Output is arriving.", "~~~~",
+				"> 1. > - ```", "The file is available.", "> 2) ~~~", listLine].join("\n"),
+			text: ["The tool is open.", "Output is arriving.", "The file is available.", listLine].join("\n"),
+		},
+		{ name: "standalone CR before prose and a fence", input: "Progressing\rThe tests are running.\r```", text: "The tests are running." },
+	]) {
+		await t.test(name, async () => {
+			complete.mock.mockImplementation(async () => reply(input));
+			await check("live-child");
+			const [child] = appendEntry.mock.calls.at(-1)!.arguments[1].children;
+			assert.deepEqual([child.label, child.text], ["Progressing", text]);
+		});
+	}
 });
 
 it("completions clean display fields without changing the child lookup value", async (t) => {

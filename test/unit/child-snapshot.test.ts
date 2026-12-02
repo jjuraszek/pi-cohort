@@ -38,7 +38,6 @@ it("reports cuts to in-flight bash output in both modes", async (t) => {
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	const child = { id: "abcdefg", agent: "worker", state: "running" } as const;
 	const step = { id: child.id, agent: child.agent, status: child.state, task: "Test", currentTool: "bash", currentToolCallId: "A" };
-	fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ sessionId: "parent", steps: [step] }));
 	const records = Array.from({ length: 60 }, (_, i) => String(i));
 	for (const { name, result, output } of [
 		{ name: "producer truncation with a short tail", result: { ...partial("done"), details: { truncation: { truncated: true } } }, output: ["done"] },
