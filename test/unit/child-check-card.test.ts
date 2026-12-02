@@ -71,10 +71,18 @@ it("saves and draws a Markdown-like model reply as literal prose", async (t) => 
 });
 
 it("caps the fallback preview at three wrapped rows and keeps a failed question under Answer", () => {
-	const data = { ...entry, data: { ...entry.data, question: "# Is it running?", children: [{ ...child, recentOutput: ["x".repeat(8000)], output: [], error: "No model is selected." }] } };
+	const rows = [...Array(100).fill("x".repeat(78) + "\u754c"), "y".repeat(78) + "  ", " ".repeat(80), " end  "];
+	const output = rows.join("");
+	const data = { ...entry, data: { ...entry.data, question: "# Is it running?", children: [{ ...child, recentOutput: [output], output: [], error: "No model is selected." }] } };
 	for (const expanded of [false, true]) {
-		const text = draw(data, expanded).map(s => stripVTControlCharacters(s).trimEnd()).join("\n");
-		assert.equal(text.split("\n").filter(line => /^x+$/.test(line)).length, expanded ? 100 : 3);
+		const lines = draw(data, expanded).map(stripVTControlCharacters);
+		const start = lines.findIndex(line => line.includes("The child had recently printed this.")) + 1;
+		const expected = expanded ? rows : rows.slice(-3);
+		const preview = lines.slice(start, start + expected.length);
+		assert.equal(preview.join(""), expanded ? output : expected.join(""));
+		assert.deepEqual(preview, expected);
+		assert.equal(lines.some(line => line.includes("Expand to see the rest of the output.")), !expanded);
+		const text = lines.map(s => s.trimEnd()).join("\n");
 		assert.match(text, /Observed[\s\S]*Question\n[\s\S]*# Is it running\?[\s\S]*Answer\n[\s\S]*No model is selected\./);
 		assert.doesNotMatch(text, /Assessment|Progressing/);
 	}

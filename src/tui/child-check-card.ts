@@ -1,11 +1,32 @@
 import { getMarkdownTheme, type EntryRenderer } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Spacer, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Container, Markdown, Spacer, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { formatChildObservations, stripTerminalControls } from "../shared/formatters.ts";
 import type { ChildCheckEntry } from "../shared/types.ts";
 
 // Keep interpolated values inside the card's Markdown paragraph or heading.
 function inline(value: string): string {
 	return stripTerminalControls(value).replace(/\n/g, "\\n").replace(/[!-/:-@\[-`{-~]/g, "\\$&");
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function wrapLiteral(text: string, width: number): string[] {
+	const rows: string[] = [];
+	for (const line of text.split("\n")) {
+		let start = 0;
+		let columns = 0;
+		for (const { index, segment } of graphemes.segment(line)) {
+			const size = visibleWidth(segment);
+			if (columns > 0 && columns + size > width) {
+				rows.push(line.slice(start, index));
+				start = index;
+				columns = 0;
+			}
+			columns += size;
+		}
+		rows.push(line.slice(start));
+	}
+	return rows;
 }
 
 export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expanded }, theme) => {
@@ -18,9 +39,9 @@ export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expand
 		card.addChild(new Spacer(1));
 		markdown(`## ${name}`);
 	};
-	const literal = (value: string, dim = true) => {
+	const literal = (value: string) => {
 		const text = stripTerminalControls(value);
-		card.addChild({ invalidate() {}, render: width => wrapTextWithAnsi(text, width).map(line => dim ? theme.fg("dim", line) : line) });
+		card.addChild({ invalidate() {}, render: width => wrapLiteral(text, width).map(line => theme.fg("dim", line)) });
 	};
 	for (const [index, child] of data.children.entries()) {
 		if (index) card.addChild(new Spacer(1));
@@ -40,7 +61,7 @@ export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expand
 				const hidden = lines.length > 3 || (lines === child.output && child.recentOutput.length > 0);
 				const hint = new Markdown("Expand to see the rest of the output.", 0, 0, mdTheme);
 				card.addChild({ invalidate: () => hint.invalidate(), render(width) {
-					const wrapped = wrapTextWithAnsi(tail, width);
+					const wrapped = wrapLiteral(tail, width);
 					return [...wrapped.slice(-3).map(line => theme.fg("dim", line)), ...(hidden || wrapped.length > 3 ? hint.render(width) : [])];
 				} });
 			}
@@ -59,7 +80,8 @@ export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expand
 			section("Assessment");
 			if (!child.error && child.label) markdown(`**${inline(child.label)}.**`);
 		}
-		literal(child.error ?? child.text ?? "", false);
+		const prose = stripTerminalControls(child.error ?? child.text ?? "");
+		card.addChild({ invalidate() {}, render: width => wrapTextWithAnsi(prose, width) });
 	}
 	return card;
 };
