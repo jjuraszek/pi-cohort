@@ -10,6 +10,11 @@ import type { SubagentState } from "../../src/shared/types.ts";
 import { formatChildObservations } from "../../src/shared/formatters.ts";
 
 const partial = (text: string) => ({ content: [{ type: "text", text }] });
+const taskEvent = (index: number, text: string) => ({ type: "message_end", subagentStepIndex: index, message: { role: "user", ...partial(text) } });
+
+function writeEvents(dir: string, events: object[]) {
+	fs.writeFileSync(path.join(dir, "events.jsonl"), events.map(event => JSON.stringify(event)).join("\n") + "\n");
+}
 
 it("selects one open call's timing and latest output even when another call starts or ends", () => {
 	for (const name of ["bash", "custom"]) {
@@ -89,8 +94,7 @@ it("reads the selected step and call from status and the tail even when its star
 	const step = { id: "abcdefg", agent: "worker", backend: "native", status: "running", currentTool: "bash", currentToolCallId: "A", currentToolStartedAt: 100, lastActivityAt: 300 };
 	fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({ runId: "job", sessionId: "parent", steps: [{}, step] }));
 	const update = (index: number, id: string, text: string) => ({ type: "tool_execution_update", subagentStepIndex: index, toolCallId: id, partialResult: partial(text) });
-	const taskEvent = (index: number, text: string) => ({ type: "message_end", subagentStepIndex: index, message: { role: "user", ...partial(text) } });
-	fs.writeFileSync(path.join(dir, "events.jsonl"), [taskEvent(0, "Other task"), taskEvent(1, "First assigned task"), taskEvent(1, "Later message"), { type: "tool_execution_start", subagentStepIndex: 1, toolCallId: "A" }, { text: "x".repeat(600000) }, update(1, "A", "earlier"), update(1, "A", "one\ntwo"), update(1, "ended", "wrong call"), update(0, "A", "wrong step")].map(e => JSON.stringify(e)).join("\n") + "\n");
+	writeEvents(dir, [taskEvent(0, "Other task"), taskEvent(1, "First assigned task"), taskEvent(1, "Later message"), { type: "tool_execution_start", subagentStepIndex: 1, toolCallId: "A" }, { text: "x".repeat(600000) }, update(1, "A", "earlier"), update(1, "A", "one\ntwo"), update(1, "ended", "wrong call"), update(0, "A", "wrong step")]);
 	const [target] = listCheckTargets(state).filter(isInspectable);
 	assert(target.mode === "background");
 	const child = snapshotBackgroundChild(target, 320, "abcdef");
@@ -108,14 +112,48 @@ it("reads the selected step and call from status and the tail even when its star
 	assert.deepEqual([child.agent, child.state, child.mode, child.tool, child.toolRunningMs, child.idleMs, child.output], ["worker", "running", "background", "bash", 220, 20, ["one", "two"]]);
 });
 
-it("snapshots the same background step that qualified as running and native", (t) => {
+it("only shows in-flight tool output from the current background attempt", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "child-snapshot-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const step = { id: "abcdefg", agent: "worker", status: "running", task: "Test", currentTool: "bash", currentToolCallId: "A", currentToolStartedAt: 300 } as const;
+	const target = { id: step.id, agent: step.agent, mode: "background", state: step.status, progress: step, log: { dir, index: 0, sessionId: "parent" } } as const;
+	const childEvent = (observedAt: number, event: object) => ({ ...event, subagentSource: "child", subagentRunId: "job", subagentStepIndex: 0, subagentAgent: step.agent, observedAt });
+	const session = (id: string, observedAt: number) => childEvent(observedAt, { type: "session", version: 3, id, timestamp: new Date(observedAt).toISOString(), cwd: dir });
+	const call = (command: string) => ({ toolCallId: "A", toolName: "bash", args: { command } });
+	const first = call("echo old");
+	const retry = call("echo new");
+	// The retry reuses a call ID, so the first attempt's update still matches the step and call.
+	writeEvents(dir, [
+		session("first-session", 90),
+		childEvent(100, { type: "tool_execution_start", ...first }),
+		childEvent(110, { type: "tool_execution_update", ...first, partialResult: partial("old") }),
+		childEvent(120, { type: "subagent.child.stderr", line: "rate limit exceeded" }),
+		session("retry-session", 290),
+		childEvent(300, { type: "tool_execution_start", ...retry }),
+	]);
+	const beforeUpdate = snapshotBackgroundChild(target, 320, "abcdef");
+	assert.deepEqual([beforeUpdate.tool, beforeUpdate.toolRunningMs, beforeUpdate.output], ["bash", 20, []]);
+
+	fs.appendFileSync(path.join(dir, "events.jsonl"), JSON.stringify(childEvent(330, {
+		type: "tool_execution_update", ...retry, partialResult: partial("new"),
+	})) + "\n");
+	const child = snapshotBackgroundChild(target, 350, "abcdef");
+	assert.deepEqual([child.tool, child.toolRunningMs, child.output], ["bash", 50, ["new"]]);
+});
+
+it("snapshots the qualifying later chain step and uses its saved task beyond the head window", (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "child-snapshot-"));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	const state = { currentSessionId: "parent", asyncJobs: new Map([["job", { asyncId: "job", asyncDir: dir }]]), foregroundControls: new Map(), retainedNestedRoutes: new Map() } as SubagentState;
+	const firstStep = { id: "1234567", agent: "scout", status: "completed", backend: "native" };
 	const step = { id: "abcdefg", agent: "worker", status: "running", currentTool: "bash", currentToolStartedAt: 100 };
 	const writeStep = (fields: object) => fs.writeFileSync(path.join(dir, "status.json"), JSON.stringify({
-		runId: "job", sessionId: "parent", steps: [{ ...step, ...fields }],
+		runId: "job", sessionId: "parent", steps: [firstStep, { ...step, ...fields }],
 	}));
+	writeEvents(dir, [
+		{ type: "subagent.child.stdout", subagentStepIndex: 0, line: "x".repeat(256 * 1024) },
+		taskEvent(1, "Logged task"),
+	]);
 	writeStep({ backend: "native", task: "Native task" });
 	const [target] = listCheckTargets(state).filter(isInspectable);
 	assert(target.mode === "background");
