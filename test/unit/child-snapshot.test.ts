@@ -63,6 +63,15 @@ it("reports cuts to in-flight bash output in both modes", async (t) => {
 	}
 });
 
+it("cuts a completed result to its last ten lines across CR, CRLF and LF boundaries", () => {
+	const progress = { recentOutput: [] as string[], recentHistoryCut: false };
+	appendRecentOutput(progress, "0\r1\r2\r3\r4\r5\r6\r7\r8\r\n9\n10");
+	assert.deepEqual(progress, {
+		recentOutput: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+		recentHistoryCut: true,
+	});
+});
+
 it("reports when several short results overflow the completed activity history", () => {
 	const progress = { recentOutput: [] as string[], recentHistoryCut: false };
 	for (let i = 0; i < 50; i++) appendRecentOutput(progress, String(i));
