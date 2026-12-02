@@ -1,16 +1,11 @@
-import { stripVTControlCharacters } from "node:util";
 import { getMarkdownTheme, type EntryRenderer } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { formatChildObservations } from "../shared/formatters.ts";
+import { formatChildObservations, stripTerminalControls } from "../shared/formatters.ts";
 import type { ChildCheckEntry } from "../shared/types.ts";
-
-function clean(value: string): string {
-	return stripVTControlCharacters(value.replace(/\r\n?/g, "\n")).replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
-}
 
 // Keep interpolated values inside the card's Markdown paragraph or heading.
 function inline(value: string): string {
-	return clean(value).replace(/\n/g, "\\n").replace(/[!-/:-@\[-`{-~]/g, "\\$&");
+	return stripTerminalControls(value).replace(/\n/g, "\\n").replace(/[!-/:-@\[-`{-~]/g, "\\$&");
 }
 
 export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expanded }, theme) => {
@@ -24,7 +19,7 @@ export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expand
 		markdown(`## ${name}`);
 	};
 	const literal = (value: string, dim = true) => {
-		const text = clean(value);
+		const text = stripTerminalControls(value);
 		card.addChild({ invalidate() {}, render: width => wrapTextWithAnsi(text, width).map(line => dim ? theme.fg("dim", line) : line) });
 	};
 	for (const [index, child] of data.children.entries()) {
@@ -41,7 +36,7 @@ export const renderChildCheck: EntryRenderer<ChildCheckEntry> = (entry, { expand
 			markdown(introduction);
 			if (expanded) literal(lines.join("\n"));
 			else {
-				const tail = clean(lines.slice(-3).join("\n"));
+				const tail = stripTerminalControls(lines.slice(-3).join("\n"));
 				const hidden = lines.length > 3 || (lines === child.output && child.recentOutput.length > 0);
 				const hint = new Markdown("Expand to see the rest of the output.", 0, 0, mdTheme);
 				card.addChild({ invalidate: () => hint.invalidate(), render(width) {

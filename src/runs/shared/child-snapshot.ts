@@ -3,7 +3,6 @@ import path from "node:path";
 import { ASYNC_DIR, LEGACY_ASYNC_DIR, type AgentProgress, type AsyncStatus, type ChildBackend, type SubagentState } from "../../shared/types.ts";
 import { extractTextFromContent } from "../../shared/utils.ts";
 import { CHILD_PROGRESS_NOT_RECORDED } from "../../shared/formatters.ts";
-import { winningAsyncRunEntries } from "../background/async-resume.ts";
 import { retainedOutput } from "./open-tool-calls.ts";
 import { listStopTargets } from "../background/run-id-resolver.ts";
 
@@ -36,13 +35,18 @@ export function listCheckTargets(state: SubagentState): CheckTarget[] {
 				return child.state;
 			}) });
 	}
-	const dirs = new Set([...state.asyncJobs.values()].map((job) => job.asyncDir));
-	for (const { asyncDir } of winningAsyncRunEntries([ASYNC_DIR, LEGACY_ASYNC_DIR])) dirs.add(asyncDir);
+	const dirs = new Set([...state.asyncJobs.values()].map((job) => path.resolve(job.asyncDir)));
+	for (const root of [ASYNC_DIR, LEGACY_ASYNC_DIR]) {
+		let entries: fs.Dirent[];
+		try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+		for (const entry of entries) if (entry.isDirectory()) dirs.add(path.resolve(root, entry.name));
+	}
 	for (const dir of dirs) {
 		const status = readStatus(dir);
 		if (!state.currentSessionId || status?.sessionId !== state.currentSessionId || !Array.isArray(status.steps)) continue;
 		for (const [index, step] of status.steps.entries()) {
-			if (!step?.id) continue;
+			// Fresh steps override stop targets, but a later directory cannot replace a step already selected.
+			if (!step?.id || targets.get(step.id)?.mode === "background") continue;
 			targets.set(step.id, { id: step.id, agent: step.agent, label: step.label, state: step.status,
 				mode: "background", backend: step.backend, progress: step, log: { dir, index, sessionId: status.sessionId } });
 		}

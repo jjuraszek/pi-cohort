@@ -4,6 +4,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { Usage, SingleResult, ChainTaskOutputEntry, ChildCheckEntry, StopRecord } from "./types.ts";
 import { formatStopCondition } from "../runs/shared/stop-conditions.ts";
 import type { ChainStep } from "./settings.ts";
@@ -51,6 +52,10 @@ export function formatDuration(ms: number): string {
 	if (ms < 1000) return `${ms}ms`;
 	if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
 	return `${Math.floor(ms / 60000)}m${Math.floor((ms % 60000) / 1000)}s`;
+}
+
+export function stripTerminalControls(value: string): string {
+	return stripVTControlCharacters(value.replace(/\r\n?/g, "\n")).replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
 export const CHILD_PROGRESS_NOT_RECORDED = "Progress has not been recorded yet.";

@@ -1,11 +1,16 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { formatChildObservations } from "../shared/formatters.ts";
+import { formatChildObservations, stripTerminalControls } from "../shared/formatters.ts";
 import { resolveCurrentSessionId } from "../shared/session-identity.ts";
 import { CHILD_CHECK_ENTRY, type ChildCheckEntry, type SubagentState } from "../shared/types.ts";
 import { uniqueStopPrefix } from "../runs/background/run-id-resolver.ts";
 import { isInspectable, listCheckTargets, noteChildEnd, snapshotChild } from "../runs/shared/child-snapshot.ts";
 
 const labels = ["Progressing", "Stuck", "Repeating", "Evidence insufficient"] as const;
+
+function displayChild(prefix: string, agent: string, label?: string): string {
+	const displayLabel = label && stripTerminalControls(label);
+	return `${stripTerminalControls(prefix)} ${stripTerminalControls(agent)}${displayLabel ? ` - ${displayLabel}` : ""}`;
+}
 
 function isFenceDelimiter(line: string): boolean {
 	const text = line.replace(/^\s*(?:(?:>|(?:[-*+]|\d+[.)])(?=\s))\s*)*/, "");
@@ -57,7 +62,7 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			return targets.filter(isInspectable).flatMap((child) => {
 				const value = uniqueStopPrefix(child.id, targets);
 				return value !== child.id && value.startsWith(prefix)
-					? [{ value, label: `${value} ${child.agent}${child.label ? ` - ${child.label}` : ""}` }] : [];
+					? [{ value, label: displayChild(value, child.agent, child.label) }] : [];
 			});
 		},
 		handler: async (args, ctx) => {
@@ -71,7 +76,7 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 			const id = input.split(/\s+/, 1)[0];
 			const question = input.slice(id.length).trim();
 			if (id) {
-				const describe = (items: typeof targets) => items.map((item) => `${uniqueStopPrefix(item.id, targets)} ${item.agent}`).join("\n") || "No inspectable child is running.";
+				const describe = (items: typeof targets) => items.map((item) => displayChild(uniqueStopPrefix(item.id, targets), item.agent)).join("\n") || "No inspectable child is running.";
 				const exact = targets.find((item) => item.id === id);
 				const matches = id.length < 4 ? [] : exact ? [exact] : targets.filter((item) => item.id.startsWith(id));
 				if (!matches.length) {
@@ -82,7 +87,7 @@ export function registerChildCheck(pi: ExtensionAPI, state: SubagentState, gener
 				const child = matches[0];
 				if (!isInspectable(child)) {
 					const notice = child.mode === "nested" ? "Nested children are not supported."
-						: child.state !== "running" ? `This child is ${child.state}. The command reports on running children.`
+						: child.state !== "running" ? `This child is ${stripTerminalControls(child.state)}. The command reports on running children.`
 						: child.backend === "external" ? "Children on an external backend are not supported."
 						: "This child is still being routed to a backend. Try again.";
 					ctx.ui.notify(notice, "info"); return;
