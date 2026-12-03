@@ -147,6 +147,7 @@ Criteria:
 Required evidence: review-findings, residual-risks
 
 Finish with a fenced JSON block tagged \`acceptance-report\` in this shape:
+Every list except \`criteriaSatisfied\` and \`commandsRun\` holds plain strings, e.g. \`"validationOutput": ["12 tests, 0 failures"]\`; leave a list empty when there is nothing to report.
 \`\`\`acceptance-report
 {
   "criteriaSatisfied": [
@@ -337,6 +338,22 @@ Finish with a fenced JSON block tagged \`acceptance-report\` in this shape:
 		}
 	});
 
+	it("names the field and expected type when a string-list evidence field holds objects", async () => {
+		const acceptance = resolveEffectiveAcceptance({
+			agentName: "worker",
+			task: "Run the named spec and report.",
+			explicit: { level: "checked", criteria: ["Run the spec"], evidence: ["validation-output"] },
+		});
+		const ledger = await evaluateAcceptance({
+			acceptance,
+			output: report({ validationOutput: [{ file: "run.log", contents: "3 examples, 0 failures" }] }),
+			cwd: process.cwd(),
+		});
+
+		assert.equal(ledger.status, "rejected");
+		assert.equal(acceptanceFailureMessage(ledger), "Acceptance rejected: validation-output evidence malformed in child report: validationOutput must be an array of strings.");
+	});
+
 	it("accepts a non-empty object-array commandsRun as reported evidence", async () => {
 		const cwd = tempRepo();
 		try {
@@ -504,6 +521,23 @@ Finish with a fenced JSON block tagged \`acceptance-report\` in this shape:
 		} finally {
 			fs.rmSync(cwd, { recursive: true, force: true });
 		}
+	});
+
+	it("ignores malformed child lists while keeping sibling evidence in the aggregate", async () => {
+		const acceptance = resolveEffectiveAcceptance({ agentName: "reviewer", explicit: "attested" });
+		const outputs = [
+			report({ changedFiles: "not a list", validationOutput: [{ file: "run.log" }, "not standalone evidence"] }),
+			report(),
+		];
+		const results = await Promise.all(outputs.map(async (output) => ({
+			agent: "reviewer",
+			exitCode: 0,
+			acceptance: await evaluateAcceptance({ acceptance, output, cwd: process.cwd() }),
+		})));
+
+		const aggregate = aggregateAcceptanceReport({ results });
+		assert.deepEqual(aggregate.validationOutput, ["tests passed"]);
+		assert.deepEqual(aggregate.changedFiles, ["src/file.ts"]);
 	});
 
 	it("zero-child aggregate reports do not fabricate required evidence", async () => {

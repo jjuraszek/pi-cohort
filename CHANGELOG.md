@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The child acceptance prompt states that every report list except `criteriaSatisfied` and `commandsRun` holds plain strings, with one example. A child that saw `commandsRun` objects next to `"validationOutput": []` could guess objects there too and fail a run whose commands passed.
+- A string-list evidence field that is present but holds non-strings is rejected as `<kind> evidence malformed in child report: <field> must be an array of strings.` instead of reporting the evidence as missing.
+
 ## [8.6.0] - 2026-12-02
 
 ### Added
