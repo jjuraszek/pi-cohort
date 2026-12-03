@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [8.6.1] - 2026-12-03
 
 ### Fixed
 - The child acceptance prompt states that every report list except `criteriaSatisfied` and `commandsRun` holds plain strings, with one example. A child that saw `commandsRun` objects next to `"validationOutput": []` could guess objects there too and fail a run whose commands passed.
