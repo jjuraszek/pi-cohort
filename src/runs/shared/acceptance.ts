@@ -390,16 +390,14 @@ const STRING_LIST_EVIDENCE: Partial<Record<AcceptanceEvidenceKind, "changedFiles
 };
 
 function reportEvidencePresent(report: AcceptanceReport, kind: AcceptanceEvidenceKind): boolean {
+	const listField = STRING_LIST_EVIDENCE[kind];
+	if (listField !== undefined) return isStringArray(report[listField]);
 	switch (kind) {
-		case "changed-files":
-		case "tests-added":
-		case "validation-output":
-		case "residual-risks":
-		case "review-findings": return isStringArray(report[STRING_LIST_EVIDENCE[kind]!]);
 		case "commands-run": return Array.isArray(report.commandsRun);
 		case "no-staged-files": return report.noStagedFiles === true;
 		case "diff-summary": return typeof report.diffSummary === "string" && report.diffSummary.trim().length > 0;
 		case "manual-notes": return Boolean((report.manualNotes ?? report.notes)?.trim());
+		default: return false;
 	}
 }
 
