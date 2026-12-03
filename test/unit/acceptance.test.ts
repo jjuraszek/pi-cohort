@@ -523,6 +523,23 @@ Every list except \`criteriaSatisfied\` and \`commandsRun\` holds plain strings,
 		}
 	});
 
+	it("ignores malformed child lists while keeping sibling evidence in the aggregate", async () => {
+		const acceptance = resolveEffectiveAcceptance({ agentName: "reviewer", explicit: "attested" });
+		const outputs = [
+			report({ changedFiles: "not a list", validationOutput: [{ file: "run.log" }, "not standalone evidence"] }),
+			report(),
+		];
+		const results = await Promise.all(outputs.map(async (output) => ({
+			agent: "reviewer",
+			exitCode: 0,
+			acceptance: await evaluateAcceptance({ acceptance, output, cwd: process.cwd() }),
+		})));
+
+		const aggregate = aggregateAcceptanceReport({ results });
+		assert.deepEqual(aggregate.validationOutput, ["tests passed"]);
+		assert.deepEqual(aggregate.changedFiles, ["src/file.ts"]);
+	});
+
 	it("zero-child aggregate reports do not fabricate required evidence", async () => {
 		const cwd = tempRepo();
 		try {

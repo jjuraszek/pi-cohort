@@ -381,28 +381,31 @@ function checkCriteriaSatisfied(criteria: ResolvedAcceptanceGate[], report: Acce
 }
 
 // Evidence kinds whose report field is a list of strings, keyed to that field.
-const STRING_LIST_EVIDENCE: Partial<Record<AcceptanceEvidenceKind, "changedFiles" | "testsAddedOrUpdated" | "validationOutput" | "residualRisks" | "reviewFindings">> = {
+const STRING_LIST_EVIDENCE = {
 	"changed-files": "changedFiles",
 	"tests-added": "testsAddedOrUpdated",
 	"validation-output": "validationOutput",
 	"residual-risks": "residualRisks",
 	"review-findings": "reviewFindings",
-};
+} as const;
+
+function isStringListEvidence(kind: AcceptanceEvidenceKind): kind is keyof typeof STRING_LIST_EVIDENCE {
+	return Object.hasOwn(STRING_LIST_EVIDENCE, kind);
+}
 
 function reportEvidencePresent(report: AcceptanceReport, kind: AcceptanceEvidenceKind): boolean {
-	const listField = STRING_LIST_EVIDENCE[kind];
-	if (listField !== undefined) return isStringArray(report[listField]);
+	if (isStringListEvidence(kind)) return isStringArray(report[STRING_LIST_EVIDENCE[kind]]);
 	switch (kind) {
 		case "commands-run": return Array.isArray(report.commandsRun);
 		case "no-staged-files": return report.noStagedFiles === true;
 		case "diff-summary": return typeof report.diffSummary === "string" && report.diffSummary.trim().length > 0;
 		case "manual-notes": return Boolean((report.manualNotes ?? report.notes)?.trim());
-		default: return false;
 	}
+	throw new Error(`Unhandled evidence kind: ${kind satisfies never}`);
 }
 
 function missingEvidenceMessage(report: AcceptanceReport, kind: AcceptanceEvidenceKind): string {
-	const listField = STRING_LIST_EVIDENCE[kind];
+	const listField = isStringListEvidence(kind) ? STRING_LIST_EVIDENCE[kind] : undefined;
 	return listField && report[listField] !== undefined
 		? `${kind} evidence malformed in child report: ${listField} must be an array of strings.`
 		: `${kind} evidence missing from child report.`;
@@ -439,8 +442,8 @@ function trimOutput(value: string): string | undefined {
 	return trimmed.length > 12_000 ? `${trimmed.slice(0, 12_000)}\n...[truncated]` : trimmed;
 }
 
-function uniqueStrings(items: Array<string | undefined>): string[] {
-	return unique(items.map((item) => item?.trim()).filter((item): item is string => Boolean(item)));
+function uniqueStrings(lists: unknown[]): string[] {
+	return unique(lists.filter(isStringArray).flat().map((item) => item.trim()).filter(Boolean));
 }
 
 export function aggregateAcceptanceReport(input: {
@@ -460,16 +463,16 @@ export function aggregateAcceptanceReport(input: {
 				evidence: `${result.agent}: acceptance ${result.acceptance?.status ?? "unreported"}${result.error ? ` (${result.error})` : ""}`,
 			})),
 		],
-		changedFiles: uniqueStrings(childReports.flatMap((report) => report.changedFiles ?? [])),
-		testsAddedOrUpdated: uniqueStrings(childReports.flatMap((report) => report.testsAddedOrUpdated ?? [])),
+		changedFiles: uniqueStrings(childReports.map((report) => report.changedFiles)),
+		testsAddedOrUpdated: uniqueStrings(childReports.map((report) => report.testsAddedOrUpdated)),
 		commandsRun: childReports.flatMap((report) => report.commandsRun ?? []),
-		validationOutput: uniqueStrings(childReports.flatMap((report) => report.validationOutput ?? [])),
+		validationOutput: uniqueStrings(childReports.map((report) => report.validationOutput)),
 		residualRisks: uniqueStrings([
-			...childReports.flatMap((report) => report.residualRisks ?? []),
-			...blockers.map((result) => `${result.agent}: ${result.error ?? "child or acceptance gate failed"}`),
+			...childReports.map((report) => report.residualRisks),
+			blockers.map((result) => `${result.agent}: ${result.error ?? "child or acceptance gate failed"}`),
 		]),
 		noStagedFiles: childReports.length > 0 && childReports.every((report) => report.noStagedFiles === true),
-		reviewFindings: uniqueStrings(childReports.flatMap((report) => report.reviewFindings ?? [])),
+		reviewFindings: uniqueStrings(childReports.map((report) => report.reviewFindings)),
 		manualNotes: input.notes ?? `Aggregated acceptance evidence from ${input.results.length} dynamic fanout child run(s).`,
 		notes: input.notes,
 	};
