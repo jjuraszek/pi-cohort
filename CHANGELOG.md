@@ -5,6 +5,7 @@
 ### Fixed
 - The child acceptance prompt states that every report list except `criteriaSatisfied` and `commandsRun` holds plain strings, with one example. A child that saw `commandsRun` objects next to `"validationOutput": []` could guess objects there too and fail a run whose commands passed.
 - A string-list evidence field that is present but holds non-strings is rejected as `<kind> evidence malformed in child report: <field> must be an array of strings.` instead of reporting the evidence as missing.
+- A fan-out run no longer fails with `item?.trim is not a function` when one child's report holds a malformed evidence list; that list is ignored and the other children's valid evidence is kept. (#87)
 
 ## [8.6.0] - 2026-12-02
 
