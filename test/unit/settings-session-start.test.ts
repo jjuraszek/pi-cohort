@@ -6,17 +6,26 @@ import * as path from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import registerSubagentExtension from "../../src/extension/index.ts";
 import { SUBAGENT_CHILD_ENV } from "../../src/runs/shared/pi-args.ts";
+import { SUBAGENT_ASYNC_STARTED_EVENT, WIDGET_KEY } from "../../src/shared/types.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
+type WidgetFactory = (_tui: unknown, theme: { fg(name: string, text: string): string; bold(text: string): string }) => { render(width: number): string[] };
 let root: string;
 let profile: string;
 let legacy: string;
 let oldProfile: string | undefined;
 let oldChild: string | undefined;
 let handlers: Map<string, Handler>;
+let emitter: EventEmitter;
+let widgets: Map<string, unknown>;
 let notifications: { message: string; level: string }[];
 let warnings: string[];
 let originalWarn: typeof console.warn;
+
+const plainTheme = {
+	fg: (_name: string, text: string) => text,
+	bold: (text: string) => text,
+};
 
 function write(file: string, content: string) {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -24,7 +33,7 @@ function write(file: string, content: string) {
 }
 
 function register() {
-	const emitter = new EventEmitter();
+	emitter = new EventEmitter();
 	const target = {
 		events: {
 			on(name: string, handler: (...args: any[]) => void) {
@@ -45,7 +54,10 @@ function start(cwd = root, hasUI = true) {
 		cwd, hasUI,
 		ui: {
 			notify: (message: string, level: string) => notifications.push({ message, level }),
-			setStatus() {}, setWidget() {}, requestRender() {},
+			setStatus() {},
+			setWidget(key: string, value: unknown) { widgets.set(key, value); },
+			getToolsExpanded: () => false,
+			requestRender() {},
 		},
 		sessionManager: {
 			getSessionId: () => "settings-test", getSessionFile: () => null,
@@ -63,6 +75,7 @@ beforeEach(() => {
 	process.env.PI_CODING_AGENT_DIR = profile;
 	delete process.env[SUBAGENT_CHILD_ENV];
 	handlers = new Map();
+	widgets = new Map();
 	notifications = [];
 	warnings = [];
 	originalWarn = console.warn;
@@ -126,3 +139,36 @@ it("excludes child registration before installing session callbacks", () => {
 	assert.deepEqual(notifications, []);
 	assert.deepEqual(warnings, []);
 });
+
+for (const [label, setting, expectedOneLine] of [
+	["unset", undefined, false],
+	["false", false, false],
+	["true", true, true],
+] as const) {
+	it(`wires oneLineAsyncWidget=${label} from session_start through the async job tracker`, () => {
+		const project = path.join(root, `project-${label}`);
+		fs.mkdirSync(project, { recursive: true });
+		if (setting !== undefined) {
+			write(path.join(project, ".pi", "settings.json"), JSON.stringify({ subagents: { oneLineAsyncWidget: setting } }));
+		}
+		register();
+		start(project);
+		emitter.emit(SUBAGENT_ASYNC_STARTED_EVENT, {
+			id: `job-${label}`,
+			agent: "scout",
+			mode: "single",
+			asyncDir: path.join(project, "async-job"),
+		});
+		const factory = widgets.get(WIDGET_KEY) as WidgetFactory | undefined;
+		assert.equal(typeof factory, "function", "tracker should install a widget factory");
+		const lines = factory!(undefined, plainTheme).render(120);
+		if (expectedOneLine) {
+			assert.equal(lines.length, 1);
+			assert.match(lines[0]!, /0 running · 0 done · 1 queued/);
+			assert.match(lines[0]!, /Ctrl\+O/);
+		} else {
+			assert.ok(lines.length > 1, `expected multi-line default layout, got ${lines.length} line(s)`);
+			assert.match(lines.join("\n"), /async subagent scout · background/);
+		}
+	});
+}

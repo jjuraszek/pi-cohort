@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { randomUUID } from "node:crypto";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { MAX_WIDGET_JOBS } from "../../src/shared/types.ts";
 import { renderSubagentResult } from "../../src/tui/render.ts";
 
 const { buildWidgetLines, clearLegacyResultAnimationTimer, renderWidget } = await import("../../src/tui/render.ts") as {
-	buildWidgetLines: (jobs: Array<Record<string, unknown>>, theme: { fg(name: string, text: string): string; bold(text: string): string }, width?: number, expanded?: boolean) => string[];
+	buildWidgetLines: (jobs: Array<Record<string, unknown>>, theme: { fg(name: string, text: string): string; bold(text: string): string }, width?: number, expanded?: boolean, retainedRoots?: Array<Record<string, unknown>>) => string[];
 	clearLegacyResultAnimationTimer: (context: { state: { subagentResultAnimationTimer?: ReturnType<typeof setInterval> } }) => void;
-	renderWidget: (ctx: Record<string, unknown>, jobs: Array<Record<string, unknown>>) => void;
+	renderWidget: (ctx: Record<string, unknown>, jobs: Array<Record<string, unknown>>, retainedRoots?: Array<Record<string, unknown>>, options?: { oneLine?: boolean }) => void;
 };
 
 const theme = {
@@ -258,25 +260,37 @@ function firstRunningGlyph(text: string): string {
 	return text.match(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●]/)?.[0] ?? "";
 }
 
-function createUiContext(expanded = false) {
+function createUiContext(initialExpanded = false) {
 	const widgets: unknown[] = [];
+	let expanded = initialExpanded;
 	let renderRequests = 0;
+	let uiReads = 0;
+	const ui = {
+		theme,
+		getToolsExpanded: () => expanded,
+		setWidget: (_key: string, value: unknown) => {
+			widgets.push(value);
+		},
+		requestRender: () => {
+			renderRequests += 1;
+		},
+	};
 	const ctx = {
 		hasUI: true,
-		ui: {
-			theme,
-			getToolsExpanded: () => expanded,
-			setWidget: (_key: string, value: unknown) => {
-				widgets.push(value);
-			},
-			requestRender: () => {
-				renderRequests += 1;
-			},
+		get ui() {
+			uiReads += 1;
+			return ui;
 		},
 	};
 	return {
 		ctx,
 		widgets,
+		setExpanded(value: boolean) {
+			expanded = value;
+		},
+		get uiReads() {
+			return uiReads;
+		},
 		get renderRequests() {
 			return renderRequests;
 		},
@@ -839,5 +853,232 @@ describe("subagent async widget rendering", () => {
 		await new Promise((resolve) => setTimeout(resolve, 190));
 		assert.equal(ui.widgets.length, afterClearCount, "cleared widget should stay quiet");
 		assert.equal(ui.widgets.at(-1), undefined);
+	});
+
+	it("preserves default collapsed and expanded widget content when oneLineAsyncWidget is unset or false", () => {
+		const now = 10_000;
+		const singleParallel = {
+			asyncId: "par-1",
+			asyncDir: "/tmp/par-1",
+			status: "running",
+			mode: "parallel",
+			agents: ["scout", "reviewer", "worker"],
+			activeParallelGroup: true,
+			runningSteps: 2,
+			completedSteps: 1,
+			stepsTotal: 3,
+			updatedAt: now,
+			steps: [
+				{ id: "st0001-a", index: 0, agent: "scout", status: "complete", turnCount: 2, toolCount: 4 },
+				{ id: "st0002-b", index: 1, agent: "reviewer", status: "running", lastActivityAt: now, recentOutput: ["checking diff"] },
+				{ id: "st0003-c", index: 2, agent: "worker", status: "running", currentTool: "read", currentToolStartedAt: now - 1000 },
+			],
+		};
+		const multiJobs = [
+			{ asyncId: "job-run", asyncDir: "/tmp/run", status: "running", mode: "single", agents: ["scout"], startedAt: now - 2000, updatedAt: now, currentTool: "grep" },
+			{ asyncId: "job-done", asyncDir: "/tmp/done", status: "complete", mode: "single", agents: ["reviewer"], startedAt: now - 5000, updatedAt: now - 1000 },
+		];
+
+		for (const options of [undefined, { oneLine: false }] as const) {
+			for (const [label, jobs, expanded] of [
+				["single-expanded", [singleParallel], true],
+				["multi-collapsed", multiJobs, false],
+				["multi-expanded", multiJobs, true],
+			] as const) {
+				const ui = createUiContext(expanded);
+				renderWidget(ui.ctx as never, jobs as never, [], options);
+				const factory = ui.widgets.at(-1) as (_tui: unknown, widgetTheme: typeof theme) => { render(width: number): string[] };
+				const rendered = factory(undefined, theme).render(180).map((line) => line.slice(1));
+				const expected = buildWidgetLines(jobs as never, theme, 178, expanded);
+				assert.deepEqual(rendered, expected, `${label} with options=${JSON.stringify(options)} should match baseline rows`);
+			}
+
+			// Single compact parallel collapsed uses compactSingleWidgetLines
+			const uiCompact = createUiContext(false);
+			renderWidget(uiCompact.ctx as never, [singleParallel], [], options);
+			const compactFactory = uiCompact.widgets.at(-1) as (_tui: unknown, widgetTheme: typeof theme) => { render(width: number): string[] };
+			const compactLines = compactFactory(undefined, theme).render(180).map((line) => line.slice(1));
+			assert.match(compactLines[0] ?? "", /async subagent parallel \(3\) · background/);
+			assert.match(compactLines.join("\n"), /Agent 2\/3: reviewer · running/);
+			assert.match(compactLines.join("\n"), /Press Ctrl\+O for live detail/);
+			assert.doesNotMatch(compactLines.join("\n"), /checking diff/);
+		}
+	});
+
+	it("renders a single summary line when oneLineAsyncWidget is true and tools are collapsed", () => {
+		const renderOneLine = (jobs: Array<Record<string, unknown>>, width = 120, retainedRoots: Array<Record<string, unknown>> = []) => {
+			const ui = createUiContext(false);
+			renderWidget(ui.ctx as never, jobs, retainedRoots, { oneLine: true });
+			const factory = ui.widgets.at(-1) as (_tui: unknown, widgetTheme: typeof theme) => { render(width: number): string[] };
+			const lines = factory(undefined, theme).render(width);
+			assert.equal(lines.length, 1, "one-line collapsed widget must return exactly one line");
+			assert.ok(visibleWidth(lines[0]!) <= width, `expected visibleWidth <= ${width}, got ${visibleWidth(lines[0]!)}: ${lines[0]}`);
+			return lines[0]!;
+		};
+
+		// Single job
+		const single = renderOneLine([{ asyncId: "s1", asyncDir: "/tmp/s1", status: "running", mode: "single", agents: ["scout"] }]);
+		assert.match(single, /Async: 1 running · 0 done · scout · Ctrl\+O$/);
+
+		// Parallel job with duplicate worker names and raw status aliases ("completed", "interrupted")
+		const parallel = renderOneLine([{
+			asyncId: "p1", asyncDir: "/tmp/p1", status: "running", mode: "parallel",
+			steps: [
+				{ id: "p-1", agent: "worker", status: "running" },
+				{ id: "p-2", agent: "worker", status: "running" },
+				{ id: "p-3", agent: "scout", status: "completed" },
+				{ id: "p-4", agent: "reviewer", status: "interrupted" },
+				{ id: "p-5", agent: "auditor", status: "failed" },
+			],
+		}]);
+		assert.match(parallel, /Async: 2 running · 1 done · 1 failed · 1 paused · worker, worker · Ctrl\+O$/);
+
+		// Chain job with stored pending row and uninstantiated chainStepCount spans
+		const chain = renderOneLine([{
+			asyncId: "c1", asyncDir: "/tmp/c1", status: "running", mode: "chain", chainStepCount: 4,
+			steps: [
+				{ id: "c-1", agent: "scout", status: "complete" },
+				{ id: "c-2", agent: "implementer", label: "api", status: "running" },
+				{ id: "c-3", agent: "reviewer", status: "pending" },
+			],
+		}]);
+		assert.match(chain, /Async: 1 running · 1 done · 2 queued · implementer - api · Ctrl\+O$/);
+
+		// Multi-run exceeding MAX_WIDGET_JOBS
+		const manyJobs = Array.from({ length: MAX_WIDGET_JOBS + 3 }, (_, i) => ({
+			asyncId: `m-${i}`, asyncDir: `/tmp/m-${i}`, status: i < 2 ? "running" : "complete", agents: [`agent-${i}`],
+		}));
+		const multi = renderOneLine(manyJobs);
+		assert.match(multi, new RegExp(`Async: 2 running · ${MAX_WIDGET_JOBS + 1} done · agent-0, agent-1 · Ctrl\\+O$`));
+
+		// Nested leaves across running + terminal jobs + retainedRoots with identity dedupe and duplicate names
+		const sharedNestedChild = {
+			id: "nest-shared", parentRunId: "j-run", depth: 1, path: [], state: "running", agent: "leaf-dup",
+		};
+		const nested = renderOneLine([
+			{
+				asyncId: "j-run", asyncDir: "/tmp/j-run", status: "running",
+				steps: [{ id: "st-parent", agent: "parent", status: "running", children: [sharedNestedChild] }],
+				nestedChildren: [sharedNestedChild, { id: "nest-unattached", parentRunId: "j-run", depth: 1, path: [], state: "running", agent: "leaf-dup" }],
+			},
+			{
+				asyncId: "j-done", asyncDir: "/tmp/j-done", status: "complete",
+				nestedChildren: [{
+					id: "nest-term", parentRunId: "j-done", depth: 1, path: [], state: "running",
+					steps: [
+						{ id: "ns-1", agent: "sub-a", status: "interrupted" },
+						{ id: "ns-2", agent: "sub-b", status: "completed" },
+					],
+				}],
+			},
+		], 160, [{
+			rootRunId: "ret-1",
+			children: [
+				sharedNestedChild,
+				{ id: "ret-child", parentRunId: "ret-1", depth: 1, path: [], state: "running", mode: "single", agents: ["retained-agent"] },
+			],
+		}]);
+		assert.match(nested, /Async: 3 running · 1 done · 1 paused · leaf-dup, leaf-dup, retained-agent · Ctrl\+O$/);
+
+		// Narrow one-cell-short boundary (width=48 / innerWidth=46 with 1 running and 1 queued)
+		const narrow = renderOneLine([
+			{ asyncId: "n1", asyncDir: "/tmp/n1", status: "running", agents: ["very-long-running-agent-name"] },
+			{ asyncId: "n2", asyncDir: "/tmp/n2", status: "queued", agents: ["planner"] },
+		], 48);
+		assert.match(narrow, /1 running · 0 done · 1 queued/);
+		assert.match(narrow, /…/);
+		assert.match(narrow, /Ctrl\+O$/);
+	});
+
+	it("toggles live between one-line summary and full expanded layout on Ctrl+O without re-registering", () => {
+		const ui = createUiContext(false);
+		const jobs = [{
+			asyncId: "abc123-root",
+			asyncDir: "/tmp/abc123",
+			status: "running",
+			mode: "single",
+			agents: ["worker"],
+			steps: [{ id: "def456-step", agent: "worker", status: "running", recentOutput: ["live output line"] }],
+		}];
+		renderWidget(ui.ctx as never, jobs, [], { oneLine: true });
+		const uiReadsAfterRegister = ui.uiReads;
+		const factory = ui.widgets.at(-1) as (_tui: unknown, widgetTheme: typeof theme) => { render(width: number): string[]; invalidate(): void };
+		const component = factory(undefined, theme);
+
+		const collapsed = component.render(120);
+		assert.equal(collapsed.length, 1);
+		assert.match(collapsed[0]!, /Async: 1 running · 0 done · worker · Ctrl\+O$/);
+
+		ui.setExpanded(true);
+		const expanded = component.render(120);
+		assert.ok(expanded.length > 1, "expanded layout should show full multi-line details");
+		assert.match(expanded.join("\n"), /abc123/);
+		assert.match(expanded.join("\n"), /def456/);
+		assert.match(expanded.join("\n"), /live output line/);
+
+		ui.setExpanded(false);
+		const collapsedAgain = component.render(120);
+		assert.equal(collapsedAgain.length, 1);
+		assert.match(collapsedAgain[0]!, /Async: 1 running · 0 done · worker · Ctrl\+O$/);
+		assert.equal(ui.widgets.length, 1, "should not require re-calling setWidget");
+		assert.equal(ui.uiReads, uiReadsAfterRegister, "render() must not re-enter ctx.ui getter");
+	});
+
+	it("fits every rendered widget line to render(width) without wrapping across layouts, resizes, and control characters", () => {
+		const originalColumns = process.stdout.columns;
+		Object.defineProperty(process.stdout, "columns", { value: 140, configurable: true });
+		try {
+			const ansiTheme = {
+				fg: (_name: string, text: string) => `\x1b[36m${text}\x1b[39m`,
+				bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
+			};
+			const jobs = [{
+				asyncId: "fit001-job",
+				asyncDir: "/tmp/very/long/path/to/async/job/directory/that/exceeds/narrow/width",
+				status: "running",
+				mode: "single",
+				agents: ["worker-\t界🚀\r\nline2\rcr"],
+				startedAt: 1000,
+				updatedAt: 5000,
+				steps: [{
+					id: "fit002-step",
+					agent: "worker-\t界🚀\r\nline2\rcr",
+					status: "running",
+					currentTool: "bash",
+					currentToolArgs: "echo\t'hello\r\nworld'\r" + "x".repeat(120),
+					currentToolStartedAt: 2000,
+					recentOutput: ["output\twith\r\nbreaks\rand 界🚀 wide chars " + "y".repeat(100)],
+				}],
+			}];
+
+			for (const oneLine of [false, true]) {
+				for (const expanded of [false, true]) {
+					const ui = createUiContext(expanded);
+					renderWidget(ui.ctx as never, jobs, [], { oneLine });
+					const factory = ui.widgets.at(-1) as (_tui: unknown, widgetTheme: typeof ansiTheme) => { render(width: number): string[] };
+					const component = factory(undefined, ansiTheme);
+
+					const wideLines = component.render(140);
+					const narrowLines = component.render(48);
+					assert.equal(narrowLines.length, wideLines.length, `oneLine=${oneLine} expanded=${expanded} should not wrap into extra rows at width 48`);
+
+					for (const width of [120, 48, 40, 24, 10, 3, 2, 1, 0]) {
+						const lines = component.render(width);
+						if (oneLine && !expanded) assert.equal(lines.length, 1);
+						for (const line of lines) {
+							assert.ok(visibleWidth(line) <= width, `oneLine=${oneLine} expanded=${expanded} width=${width} exceeded: visibleWidth=${visibleWidth(line)} line=${JSON.stringify(line)}`);
+							assert.doesNotMatch(line, /[\r\n\t]/, `rendered line must not contain raw CR/LF/tab: ${JSON.stringify(line)}`);
+						}
+						if (width === 3) {
+							for (const line of lines) {
+								assert.ok(line.startsWith(" "), `width=3 line should preserve 1-cell left padding: ${JSON.stringify(line)}`);
+							}
+						}
+					}
+				}
+			}
+		} finally {
+			Object.defineProperty(process.stdout, "columns", { value: originalColumns, configurable: true });
+		}
 	});
 });

@@ -863,20 +863,210 @@ function compactSingleWidgetLines(job: AsyncJobState, theme: Theme, width: numbe
 	return lines;
 }
 
+type OneLineBucket = "running" | "queued" | "done" | "failed" | "paused";
+
+interface AsyncWidgetSummary {
+	running: number;
+	queued: number;
+	done: number;
+	failed: number;
+	paused: number;
+	runningLabels: string[];
+}
+
+function normalizeWidgetText(text: string): string {
+	return text.replace(/\t/g, "   ").replace(/\r\n|\r|\n/g, " ");
+}
+
+function fitWidgetLine(line: string, width: number, paddingX: number): string {
+	if (width <= 0) return "";
+	const cleaned = normalizeWidgetText(line);
+	const innerWidth = Math.max(1, width - paddingX * 2);
+	const fitted = visibleWidth(cleaned) <= innerWidth
+		? cleaned
+		: innerWidth === 1
+			? "…"
+			: truncLine(cleaned, innerWidth);
+	return `${" ".repeat(paddingX)}${fitted}`;
+}
+
+function classifyWidgetStatus(
+	status: AsyncJobStep["status"] | AsyncJobState["status"] | NestedRunSummary["state"] | NestedStepSummary["status"] | undefined,
+): OneLineBucket {
+	if (status === "running") return "running";
+	if (status === "pending" || status === "queued") return "queued";
+	if (status === "complete" || status === "completed") return "done";
+	if (status === "failed") return "failed";
+	if (status === "paused" || status === "interrupted") return "paused";
+	return "queued";
+}
+
+function summarizeAsyncWidget(jobs: AsyncJobState[], retainedRoots: RetainedWidgetRoot[]): AsyncWidgetSummary {
+	const summary: AsyncWidgetSummary = { running: 0, queued: 0, done: 0, failed: 0, paused: 0, runningLabels: [] };
+	const seenNested = new Set<string>();
+
+	const recordLeaf = (
+		status: AsyncJobStep["status"] | AsyncJobState["status"] | NestedRunSummary["state"] | NestedStepSummary["status"] | undefined,
+		runningLabel: string,
+	) => {
+		const bucket = classifyWidgetStatus(status);
+		summary[bucket] += 1;
+		if (bucket === "running") summary.runningLabels.push(runningLabel);
+	};
+
+	const visitNestedRun = (node: NestedRunSummary) => {
+		if (node.id) {
+			const runKey = `run:${node.id}`;
+			if (seenNested.has(runKey)) return;
+			seenNested.add(runKey);
+		}
+		const hasSteps = Boolean(node.steps?.length);
+		const hasChildren = Boolean(node.children?.length);
+		if (!hasSteps && !hasChildren) {
+			recordLeaf(node.state, nestedRunName(node));
+			return;
+		}
+		for (const step of node.steps ?? []) {
+			if (step.id) {
+				const stepKey = `step:${step.id}`;
+				if (seenNested.has(stepKey)) continue;
+				seenNested.add(stepKey);
+			}
+			if (step.children?.length) {
+				for (const child of step.children) visitNestedRun(child);
+			} else {
+				recordLeaf(step.status, step.label ? `${step.agent} - ${step.label}` : step.agent);
+			}
+		}
+		for (const child of node.children ?? []) visitNestedRun(child);
+	};
+
+	const orderedJobs = [
+		...jobs.filter((job) => job.status === "running"),
+		...jobs.filter((job) => job.status === "queued"),
+		...jobs.filter((job) => job.status !== "running" && job.status !== "queued"),
+	];
+
+	for (const job of orderedJobs) {
+		if (job.steps?.length) {
+			for (const step of job.steps) {
+				if (step.children?.length) {
+					for (const child of step.children) visitNestedRun(child);
+				} else {
+					recordLeaf(step.status, step.label ? `${step.agent} - ${step.label}` : step.agent);
+				}
+			}
+			if ((job.status === "running" || job.status === "queued") && job.chainStepCount) {
+				for (const span of buildAsyncChainStepSpans(job.chainStepCount, job.steps.length, job.parallelGroups)) {
+					if (span.count === 0 || job.steps.slice(span.start, span.start + span.count).length === 0) {
+						summary.queued += 1;
+					}
+				}
+			}
+			for (const child of job.nestedChildren ?? []) visitNestedRun(child);
+		} else if (job.nestedChildren?.length) {
+			for (const child of job.nestedChildren) visitNestedRun(child);
+		} else {
+			recordLeaf(job.status, widgetJobName(job));
+		}
+	}
+
+	for (const root of retainedRoots) {
+		for (const child of root.children) visitNestedRun(child);
+	}
+
+	return summary;
+}
+
+function buildOneLineWidgetRow(jobs: AsyncJobState[], retainedRoots: RetainedWidgetRoot[], theme: Theme, innerWidth: number): string {
+	const summary = summarizeAsyncWidget(jobs, retainedRoots);
+	const glyphStatus: AsyncJobStep["status"] = summary.running > 0
+		? "running"
+		: summary.paused > 0
+			? "paused"
+			: summary.queued > 0
+				? "pending"
+				: summary.failed > 0
+					? "failed"
+					: "complete";
+	const seed = jobs.length > 0 ? widgetJobsRunningSeed(jobs) : undefined;
+	const glyph = widgetStepGlyph(glyphStatus, theme, seed);
+	const countParts = [`${summary.running} running`, `${summary.done} done`];
+	if (summary.queued > 0) countParts.push(`${summary.queued} queued`);
+	if (summary.failed > 0) countParts.push(`${summary.failed} failed`);
+	if (summary.paused > 0) countParts.push(`${summary.paused} paused`);
+	const counts = countParts.join(" · ");
+	const fullPrefix = `${glyph} Async: ${counts}`;
+	const compactPrefix = counts;
+	const hint = theme.fg("dim", " · Ctrl+O");
+	const labelsJoined = summary.runningLabels.map(normalizeWidgetText).join(", ");
+	const hasLabels = labelsJoined.length > 0;
+
+	for (const prefix of [fullPrefix, compactPrefix]) {
+		if (hasLabels) {
+			const labelBudget = innerWidth - visibleWidth(prefix) - visibleWidth(hint) - visibleWidth(" · ");
+			if (labelBudget >= 1) {
+				const fittedLabels = visibleWidth(labelsJoined) <= labelBudget
+					? labelsJoined
+					: labelBudget === 1
+						? "…"
+						: truncLine(labelsJoined, labelBudget);
+				return `${prefix} · ${fittedLabels}${hint}`;
+			}
+		} else if (visibleWidth(prefix) + visibleWidth(hint) <= innerWidth) {
+			return `${prefix}${hint}`;
+		}
+	}
+
+	if (hasLabels) {
+		if (visibleWidth(compactPrefix) + visibleWidth("…") + visibleWidth(hint) <= innerWidth) {
+			return `${compactPrefix}…${hint}`;
+		}
+		if (visibleWidth(compactPrefix) + visibleWidth(hint) <= innerWidth) {
+			return `${compactPrefix}${hint}`;
+		}
+	}
+
+	return innerWidth === 1 ? "…" : truncLine(compactPrefix, innerWidth);
+}
+
 function fitWidgetLineBudget(lines: RenderLine[], expanded: boolean): string[] {
 	const rows = process.stdout.rows || 30;
 	const budget = expanded ? Math.max(12, Math.min(24, Math.floor(rows * 0.55))) : Math.max(10, Math.min(14, Math.floor(rows * 0.35)));
 	return budgetLines(lines, budget).map((line) => line.text);
 }
 
-function buildWidgetComponent(jobs: AsyncJobState[], expanded: boolean, retainedRoots: RetainedWidgetRoot[]): (_tui: unknown, theme: Theme) => Component {
+function buildWidgetComponent(
+	jobs: AsyncJobState[],
+	isExpanded: () => boolean,
+	retainedRoots: RetainedWidgetRoot[],
+	oneLine = false,
+): (_tui: unknown, theme: Theme) => Component {
 	return (_tui, theme) => {
-		const container = new Container();
-		const width = getTermWidth();
-		const rows = !expanded && jobs.length === 1 ? compactSingleWidgetLines(jobs[0]!, theme, width) : buildWidgetRows(jobs, theme, width, expanded);
-		rows.push(...retainedWidgetRows(retainedRoots, theme, width, expanded));
-		for (const line of fitWidgetLineBudget(rows, expanded)) container.addChild(new Text(line, 1, 0));
-		return container;
+		let cached: { width: number; expanded: boolean; lines: string[] } | undefined;
+		return {
+			render(width: number): string[] {
+				const expanded = isExpanded();
+				if (cached && cached.width === width && cached.expanded === expanded) return cached.lines;
+				const paddingX = width >= 3 ? 1 : 0;
+				const innerWidth = Math.max(1, width - paddingX * 2);
+				let lines: string[];
+				if (oneLine && !expanded) {
+					lines = [fitWidgetLine(buildOneLineWidgetRow(jobs, retainedRoots, theme, innerWidth), width, paddingX)];
+				} else {
+					const rows = !expanded && jobs.length === 1
+						? compactSingleWidgetLines(jobs[0]!, theme, innerWidth)
+						: buildWidgetRows(jobs, theme, innerWidth, expanded);
+					rows.push(...retainedWidgetRows(retainedRoots, theme, innerWidth, expanded));
+					lines = fitWidgetLineBudget(rows, expanded).map((line) => fitWidgetLine(line, width, paddingX));
+				}
+				cached = { width, expanded, lines };
+				return lines;
+			},
+			invalidate(): void {
+				cached = undefined;
+			},
+		};
 	};
 }
 
@@ -917,13 +1107,19 @@ export function buildWidgetLines(jobs: AsyncJobState[], theme: Theme, width = ge
 /**
  * Render the async jobs widget
  */
-export function renderWidget(ctx: ExtensionContext, jobs: AsyncJobState[], retainedRoots: RetainedWidgetRoot[] = []): void {
+export function renderWidget(
+	ctx: ExtensionContext,
+	jobs: AsyncJobState[],
+	retainedRoots: RetainedWidgetRoot[] = [],
+	options?: { oneLine?: boolean },
+): void {
 	if (jobs.length === 0 && retainedRoots.length === 0) {
 		if (ctx.hasUI) ctx.ui.setWidget(WIDGET_KEY, undefined);
 		return;
 	}
 	if (!ctx.hasUI) return;
-	ctx.ui.setWidget(WIDGET_KEY, buildWidgetComponent(jobs, ctx.ui.getToolsExpanded?.() ?? false, retainedRoots));
+	const ui = ctx.ui;
+	ui.setWidget(WIDGET_KEY, buildWidgetComponent(jobs, () => ui.getToolsExpanded?.() ?? false, retainedRoots, options?.oneLine === true));
 }
 
 function renderSingleCompact(d: Details, r: Details["results"][number], theme: Theme): Component {
