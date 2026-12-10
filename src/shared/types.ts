@@ -812,6 +812,7 @@ export interface SubagentState {
 	pendingForegroundControlNotices?: Map<string, ReturnType<typeof setTimeout>>;
 	cleanupTimers: Map<string, ReturnType<typeof setTimeout>>;
 	lastUiContext: ExtensionContext | null;
+	oneLineAsyncWidget?: boolean;
 	poller: NodeJS.Timeout | null;
 	completionSeen: Map<string, number>;
 	watcher: FSWatcher | null;
@@ -943,6 +944,8 @@ export interface ExtensionConfig {
 	worktreeTeardownHookTimeoutMs?: number;
 	/** Print a roster of discovered subagents/chains into chat at session start. Default: true. */
 	showRosterOnStart?: boolean;
+	/** Collapse the above-editor async jobs widget to a single summary line when tool output is collapsed. Default: false. */
+	oneLineAsyncWidget?: boolean;
 	/** Forward the parent pi's extension CLI flags (e.g. --no-autofix) into spawned children. Default: true. */
 	forwardParentFlags?: boolean;
 	/** Execution backend to use: 'auto' (default, select first available), 'native' (bypass adapters), or a registered backend name. */

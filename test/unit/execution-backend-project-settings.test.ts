@@ -183,6 +183,7 @@ describe("extension settings ladder", () => {
 		["asyncByDefault", true, false, true],
 		["forceTopLevelAsync", false, true, false],
 		["showRosterOnStart", true, false, true],
+		["oneLineAsyncWidget", true, false, true],
 		["forwardParentFlags", false, true, false],
 		["defaultSessionDir", "profile", "root", "nearest"],
 		["maxSubagentDepth", 1, 2, 3],
@@ -216,7 +217,7 @@ describe("extension settings ladder", () => {
 
 	for (const [key, invalid] of [
 		["asyncByDefault", "true"], ["forceTopLevelAsync", 1],
-		["showRosterOnStart", null], ["forwardParentFlags", {}],
+		["showRosterOnStart", null], ["oneLineAsyncWidget", "true"], ["forwardParentFlags", {}],
 		["defaultSessionDir", false], ["worktreeSetupHook", []], ["worktreeTeardownHook", 1],
 		["maxSubagentDepth", -1], ["maxSubagentDepth", 1.5], ["maxSubagentDepth", "2"],
 		["control", null], ["parallel", []], ["chain", "bad"],
@@ -235,6 +236,22 @@ describe("extension settings ladder", () => {
 				assert.ok(warning.includes(path.join(repo, ".pi", "settings.json")));
 				assert.ok(warning.includes(key));
 			}
+		});
+	}
+	for (const invalid of ["true", 1, null, {}] as const) {
+		it(`warns and drops invalid project oneLineAsyncWidget=${JSON.stringify(invalid)} while keeping sibling keys and lower valid layer`, () => {
+			const repo = createTempRepo();
+			fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ subagents: { oneLineAsyncWidget: true } }));
+			writeProjectSettings(repo, ".", { oneLineAsyncWidget: invalid, executionBackend: "native" });
+			const warnings: string[] = [];
+			const warn = console.warn;
+			console.warn = (message) => warnings.push(String(message));
+			try {
+				assert.deepEqual(resolveExtensionConfig(repo), { oneLineAsyncWidget: true, executionBackend: "native" });
+			} finally { console.warn = warn; }
+			assert.equal(warnings.length, 1);
+			assert.ok(warnings[0].includes(path.join(repo, ".pi", "settings.json")));
+			assert.ok(warnings[0].includes("oneLineAsyncWidget"));
 		});
 	}
 	for (const value of [0, -1, 1.5, "invalid"]) {

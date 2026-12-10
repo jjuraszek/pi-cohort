@@ -165,6 +165,18 @@ Defaults to `2` through the runtime depth resolver. Controls nested delegation w
 
 At each interactive session start, prints a `[Subagents]` roster into chat listing discovered persona names grouped by effective scope (`builtin` / `user` / `project`) plus any `chains`, mirroring pi's own `[Skills]` / `[Prompts]` / `[Themes]` startup banner. Names are deduped by precedence: a persona shadowed by a higher scope (project > user > builtin) is listed only once, in its effective scope. Defaults to enabled; set to `false` to suppress. No effect in non-interactive (headless/child) runs.
 
+## `oneLineAsyncWidget`
+
+```json
+{ "subagents": { "oneLineAsyncWidget": true } }
+```
+
+Defaults to `false`, resolved at session start through the nearest-wins settings ladder (`~/.pi/agent/settings.json` < project `.pi/settings.json`). Non-boolean values emit a warning naming the file and key, drop only `oneLineAsyncWidget`, and leave sibling keys intact.
+
+When `true` and tool output is collapsed, the above-editor async widget renders a single summary line across single, parallel, chain, multi-run, and nested background jobs: overall status glyph, running and done counts (plus queued, failed, and paused counts when nonzero), running agent labels as far as they fit (with an ellipsis when truncated), and the `Ctrl+O` hint. Pressing `Ctrl+O` switches the widget live to the full expanded layout without re-registering it. When `false` or unset, the default collapsed and expanded widget layouts are unchanged.
+
+Across both default and one-line layouts, collapsed and expanded, the async widget fits every rendered line to the container width passed to `render(width)` instead of sizing once from `process.stdout.columns`. Lines do not wrap into extra rows, terminal control characters (`\t`, `\r`, `\n`) are normalized before width measurement, and resizing the container re-renders to the new width.
+
 ## `forwardParentFlags`
 
 ```json

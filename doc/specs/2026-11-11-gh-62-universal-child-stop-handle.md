@@ -1,6 +1,7 @@
 # Stop any subagent by the short id its row starts with
 
 > **Superseded by:** [doc/specs/2026-12-02-gh-83-child-check-command.md](./2026-12-02-gh-83-child-check-command.md) - the `/interrupt-child` command name only (now `/child-interrupt`)
+> **Superseded by:** [doc/specs/2026-12-10-gh-88-one-line-async-widget.md](./2026-12-10-gh-88-one-line-async-widget.md) - Rows (collapsed background widget folding), Resolving a stop id (retained-root widget rows)
 
 **Ticket:** [#62](https://github.com/jjuraszek/pi-cohort/issues/62)
 **Goal:** Every row that draws one subagent starts with a six-character id; `/interrupt-child <id>` and `subagent({ action: "interrupt", id })` stop that subagent and everything below it, at any nesting depth, with no index anywhere in the stop path.

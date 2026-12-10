@@ -147,6 +147,7 @@ const EXTENSION_SETTING_TYPES = {
 	worktreeTeardownHook: "string",
 	worktreeTeardownHookTimeoutMs: "timeout",
 	showRosterOnStart: "boolean",
+	oneLineAsyncWidget: "boolean",
 	forwardParentFlags: "boolean",
 	executionBackend: "backend",
 } as const;

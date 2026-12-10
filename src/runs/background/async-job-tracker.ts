@@ -45,7 +45,7 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 	const rerenderWidget = (ctx: ExtensionContext, jobs = Array.from(state.asyncJobs.values())) => {
 		const roots = retainedRoots();
 		retainedRenderKey = JSON.stringify(roots);
-		renderWidget(ctx, jobs, roots);
+		renderWidget(ctx, jobs, roots, { oneLine: state.oneLineAsyncWidget });
 		ctx.ui.requestRender?.();
 	};
 	const cancelCleanup = (asyncId: string) => {

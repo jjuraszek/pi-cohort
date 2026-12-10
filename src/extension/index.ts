@@ -16,7 +16,7 @@
  *     "chain": { "dynamicFanout": { "maxItems": 8 } },
  *     "worktreeSetupHook": "./scripts/setup-worktree.mjs", "worktreeSetupHookTimeoutMs": 30000,
  *     "worktreeTeardownHook": "./scripts/teardown-worktree.mjs", "worktreeTeardownHookTimeoutMs": 30000,
- *     "showRosterOnStart": true, "forwardParentFlags": true, "executionBackend": "auto"
+ *     "showRosterOnStart": true, "oneLineAsyncWidget": false, "forwardParentFlags": true, "executionBackend": "auto"
  *   } }
  */
 
@@ -552,6 +552,7 @@ Codemode: not callable from scripts - call \`subagent\` directly, as its own too
 	pi.on("session_start", (_event, ctx) => {
 		resetSessionState(ctx);
 		const config = resolveExtensionConfig(ctx.cwd);
+		state.oneLineAsyncWidget = config.oneLineAsyncWidget === true;
 		const legacyConfigPath = path.join(getAgentDir(), "extensions", "pi-cohort", "config.json");
 		if (fs.existsSync(legacyConfigPath)) {
 			const message = `${legacyConfigPath}: pi-cohort no longer reads this file; move its keys under \`subagents\` in \`settings.json\`.`;
