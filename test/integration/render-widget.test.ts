@@ -1058,13 +1058,18 @@ describe("subagent async widget rendering", () => {
 					const factory = ui.widgets.at(-1) as (_tui: unknown, widgetTheme: typeof ansiTheme) => { render(width: number): string[] };
 					const component = factory(undefined, ansiTheme);
 
-					const wideLines = component.render(140);
-					const narrowLines = component.render(48);
-					assert.equal(narrowLines.length, wideLines.length, `oneLine=${oneLine} expanded=${expanded} should not wrap into extra rows at width 48`);
+					const summary = oneLine && !expanded;
+					if (summary) {
+						const body = " Async: 1 running · 0 done · worker-   界🚀 line2 cr";
+						const hint = ansiTheme.fg("dim", " · Ctrl+O");
+						const exactWidth = 2 + 1 + visibleWidth(body + hint); // padding and one-cell status glyph
+						assert.ok(component.render(exactWidth)[0]?.endsWith(body + hint), "the full label and styled hint fit exactly");
+					}
 
 					for (const width of [120, 48, 40, 24, 10, 3, 2, 1, 0]) {
 						const lines = component.render(width);
-						if (oneLine && !expanded) assert.equal(lines.length, 1);
+						assert.equal(lines.length, summary ? 1 : 5, `oneLine=${oneLine} expanded=${expanded} width=${width}`);
+						if (width === 0) assert.ok(lines.every((line) => line === ""));
 						for (const line of lines) {
 							assert.ok(visibleWidth(line) <= width, `oneLine=${oneLine} expanded=${expanded} width=${width} exceeded: visibleWidth=${visibleWidth(line)} line=${JSON.stringify(line)}`);
 							assert.doesNotMatch(line, /[\r\n\t]/, `rendered line must not contain raw CR/LF/tab: ${JSON.stringify(line)}`);

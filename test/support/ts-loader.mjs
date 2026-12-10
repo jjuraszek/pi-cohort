@@ -24,10 +24,6 @@ function wrapText(text, width) {
   return lines;
 }
 
-export function visibleWidth(text) {
-  return String(text).length;
-}
-
 export class Text {
   constructor(text) {
     this.text = text;
@@ -83,7 +79,10 @@ export function resolve(specifier, context, nextResolve) {
       return { url: asDataModule(renderPiCodingAgentShim), shortCircuit: true };
     }
     if (specifier === "@earendil-works/pi-tui") {
-      return { url: asDataModule(renderPiTuiShim), shortCircuit: true };
+      return nextResolve(specifier, context).then(({ url }) => ({
+        url: asDataModule(`${renderPiTuiShim}\nexport { visibleWidth } from ${JSON.stringify(url)};`),
+        shortCircuit: true,
+      }));
     }
   }
 

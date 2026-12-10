@@ -958,7 +958,7 @@ function summarizeAsyncWidget(jobs: AsyncJobState[], retainedRoots: RetainedWidg
 			}
 			if ((job.status === "running" || job.status === "queued") && job.chainStepCount) {
 				for (const span of buildAsyncChainStepSpans(job.chainStepCount, job.steps.length, job.parallelGroups)) {
-					if (span.count === 0 || job.steps.slice(span.start, span.start + span.count).length === 0) {
+					if (span.count === 0 || span.start >= job.steps.length) {
 						summary.queued += 1;
 					}
 				}
