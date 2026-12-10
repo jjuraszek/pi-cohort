@@ -988,6 +988,15 @@ describe("subagent async widget rendering", () => {
 		assert.match(narrow, /1 running · 0 done · 1 queued/);
 		assert.match(narrow, /…/);
 		assert.match(narrow, /Ctrl\+O$/);
+
+		// Omitted-label boundaries when running labels exist and neither prefix leaves labelBudget >= 1
+		const omittedLabelJob = [{ asyncId: "o1", asyncDir: "/tmp/o1", status: "running", mode: "single", agents: ["scout"] }];
+		const compactCounts = "1 running · 0 done";
+		const hint = " · Ctrl+O";
+		const exactCountsAndHintWidth = 2 + visibleWidth(`${compactCounts}${hint}`);
+		assert.equal(renderOneLine(omittedLabelJob, exactCountsAndHintWidth + 1), ` ${compactCounts}…${hint}`);
+		assert.equal(renderOneLine(omittedLabelJob, exactCountsAndHintWidth), ` ${compactCounts}${hint}`);
+		assert.equal(renderOneLine(omittedLabelJob, exactCountsAndHintWidth - 1), ` ${compactCounts}`);
 	});
 
 	it("toggles live between one-line summary and full expanded layout on Ctrl+O without re-registering", () => {
