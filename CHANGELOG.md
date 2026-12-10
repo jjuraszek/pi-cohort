@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- `settings.json#subagents.oneLineAsyncWidget` (default `false`) collapses the above-editor async widget to a single summary line with running and done counts, running agent labels as far as they fit, and the `Ctrl+O` hint. Pressing `Ctrl+O` switches the widget live to the full expanded layout without re-registering it. (#88)
+
+### Fixed
+- The async widget fits every rendered line to the container width passed to `render(width)` across both default and one-line layouts, collapsed and expanded, preventing line wrapping in narrow panes and updating when resized. (#88)
+
 ## [8.6.1] - 2026-12-03
 
 ### Fixed
