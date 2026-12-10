@@ -3,13 +3,13 @@
 base: 3e4665f44ea66a574b67c52534eae6d77b4a0e43
 verification: env -u PI_CODING_AGENT_DIR npm run test:all
 checks: commands
-iterations: 1
+iterations: 2
 allowance: 10
-returned: seed | home | 450b9fb9e52f188f0f992495dfbf7fd7393bb84a
+returned: 1 | home | 11c05f2061cb3b481e8e6d55a529bb3df86704b7
 
 | row | status | attempts | evidence |
 |---|---|---|---|
-| 1 | open | 0 | timeout -k 30 60 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --test test/unit/execution-backend-project-settings.test.ts; 46 passed; 6 failed (oneLineAsyncWidget not yet resolved or validated) |
+| 1 | done | 1 | timeout -k 30 60 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --test test/unit/execution-backend-project-settings.test.ts; 52 passed; 0 failed |
 | 2 | open | 0 | |
 | 3 | open | 0 | |
 | 4 | open | 0 | |
@@ -18,3 +18,4 @@ returned: seed | home | 450b9fb9e52f188f0f992495dfbf7fd7393bb84a
 
 ## Decisions
 row 0 done | seeded 2 rows, closed 0 on baseline | start with row 1
+row 1 done | Added oneLineAsyncWidget boolean setting to ExtensionConfig, SubagentState, EXTENSION_SETTING_TYPES, and session_start | Reuse ExtensionConfig.oneLineAsyncWidget and state.oneLineAsyncWidget in async-job-tracker and renderWidget
