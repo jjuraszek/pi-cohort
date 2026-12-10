@@ -1,5 +1,6 @@
 # Read every pi-cohort setting from `settings.json#subagents` (#29)
 
+> **Superseded by:** [doc/specs/2026-12-10-gh-88-one-line-async-widget.md](./2026-12-10-gh-88-one-line-async-widget.md) - 1. The ladder reads all 16 keys (`src/agents/agents.ts`) (key count and boolean key list)
 **Goal:** Every `ExtensionConfig` key resolves per execution unit (task, parallel task, chain step or worktree group, resume target) from `settings.json#subagents` on the existing user < project-ladder walk at that unit's effective cwd, nearest level wins; the private `extensions/pi-cohort/config.json` is never read and its presence triggers one session-start migration warning.
 **Amend-grant:** every later spec amendment in this flow (corrected facts, paths, verification lines, and scope, acceptance-criteria, or public-contract edits alike) applies without asking; only a redraw (changed problem statement, component added, removed, or re-bounded) still stops for you, and the grant never stands in for a spec approval.
 **Engine:** waves
