@@ -68,10 +68,16 @@ it("rejects a foreign compiled manifest even when the virtual entry looks like P
 	assert.throws(() => spawn.capturePiRuntime({ bunVersion: "1.4.3", argv1: "/$bunfs/root/pi", installRoot: foreign.root }), spawn.PiRuntimeLaunchError);
 });
 
-it("rejects a non-Node host even with a usable Pi installation root", (t) => {
-	const { root } = piPackage(t);
-	assert.throws(() => spawn.capturePiRuntime({ nodeVersion: "", argv1: hostEntry(t), installRoot: root }), spawn.PiRuntimeLaunchError);
-});
+for (const [host, runtime] of [
+	["a non-Node host", { nodeVersion: "" }],
+	["a Node SEA", { nodeVersion: process.versions.node, isSea: true }],
+] as const) {
+	it(`rejects ${host} even with a usable Pi installation root`, (t) => {
+		const { root } = piPackage(t);
+		const argv1 = hostEntry(t);
+		assert.throws(() => spawn.capturePiRuntime({ ...runtime, execPath: process.execPath, argv1, installRoot: root }), spawn.PiRuntimeLaunchError);
+	});
+}
 
 it("falls back to the installation root when argv[1] is not Pi's CLI", (t) => {
 	const install = piPackage(t);

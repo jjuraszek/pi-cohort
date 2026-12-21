@@ -118,7 +118,8 @@ export function capturePiRuntime({
 	installRoot,
 	bunVersion = process.versions.bun,
 	nodeVersion = bunVersion ? undefined : process.versions.node,
-}: { execPath?: string; argv1?: string; installRoot?: string; bunVersion?: string; nodeVersion?: string } = {}): PiRuntimeIdentity {
+	isSea,
+}: { execPath?: string; argv1?: string; installRoot?: string; bunVersion?: string; nodeVersion?: string; isSea?: boolean } = {}): PiRuntimeIdentity {
 	if (bunVersion && isBunEntry(argv1)) {
 		const binary = canonicalPath(execPath, "Compiled Pi executable");
 		checkAvailability(binary, true);
@@ -129,7 +130,7 @@ export function capturePiRuntime({
 		return { kind: "bun-binary", execPath: binary };
 	}
 	// A Node single-executable app reports a Node version but cannot run an arbitrary Pi script.
-	if (!nodeVersion || (isBuiltin("node:sea") && createRequire(import.meta.url)("node:sea").isSea())) {
+	if (!nodeVersion || (isSea ?? (isBuiltin("node:sea") && createRequire(import.meta.url)("node:sea").isSea()))) {
 		throw new PiRuntimeLaunchError(`${execPath}: expected Node or a compiled Bun Pi executable`);
 	}
 	const nodeExecPath = canonicalPath(execPath, "Node executable");
