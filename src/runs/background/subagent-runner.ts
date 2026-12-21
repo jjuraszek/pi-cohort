@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync, type ExecFileException, type ExecFileOptionsWithStringEncoding } from "node:child_process";
 import { pinChildAgentDir } from "../../shared/agent-dir.ts";
 import type { ProjectTrust } from "../shared/project-trust.ts";
 import { resolveExtensionConfig } from "../../agents/agents.ts";
@@ -208,21 +208,49 @@ function readStreamingSession(file: string) {
 	}
 }
 
-async function matchesStreamingPrefix(before: FileEntry[], after: FileEntry[]): Promise<boolean> {
+export const CURRENT_SESSION_VERSION = 3;
+
+// Mirror Pi's in-place migration on the private prefix copy. IDs only need to identify links within that copy.
+export function migrateSessionEntriesV1ToV3(entries: FileEntry[]): void {
+	const version = entries.find(entry => entry.type === "session")?.version ?? 1;
+	if (version >= CURRENT_SESSION_VERSION) return;
+	if (version < 2) {
+		let parentId: string | null = null;
+		for (const [index, entry] of entries.entries()) {
+			if (entry.type === "session") {
+				entry.version = 2;
+				continue;
+			}
+			entry.id = String(index);
+			entry.parentId = parentId;
+			parentId = entry.id;
+			if (entry.type === "compaction" && "firstKeptEntryIndex" in entry && typeof entry.firstKeptEntryIndex === "number") {
+				const kept = entries[entry.firstKeptEntryIndex];
+				if (kept && kept.type !== "session") entry.firstKeptEntryId = kept.id;
+				delete entry.firstKeptEntryIndex;
+			}
+		}
+	}
+	for (const entry of entries) {
+		if (entry.type === "session") entry.version = CURRENT_SESSION_VERSION;
+		if (entry.type === "message") {
+			const message: { role: string } = entry.message;
+			if (message?.role === "hookMessage") message.role = "custom";
+		}
+	}
+}
+
+function matchesStreamingPrefix(before: FileEntry[], after: FileEntry[]): boolean {
 	const prefix = after.slice(0, before.length);
 	if (isDeepStrictEqual(before, prefix)) return true;
 	const oldHeader = before[0];
 	const newHeader = prefix[0];
 	if (prefix.length !== before.length || oldHeader?.type !== "session" || newHeader?.type !== "session"
-		|| (oldHeader.version ?? 1) >= (newHeader.version ?? 1)) return false;
-
-	// Loading Pi's SDK populates jiti's compile cache, which Node flushes at runner exit.
-	const { CURRENT_SESSION_VERSION, migrateSessionEntries } = await import("@earendil-works/pi-coding-agent");
-	if (newHeader.version !== CURRENT_SESSION_VERSION) return false;
+		|| newHeader.version !== CURRENT_SESSION_VERSION || (oldHeader.version ?? 1) >= newHeader.version) return false;
 
 	// Pi migrates in place. Compare the migrated entries in order, mapping v1's generated IDs to the IDs Pi wrote.
 	const migrated = structuredClone(before);
-	migrateSessionEntries(migrated);
+	migrateSessionEntriesV1ToV3(migrated);
 	if ((oldHeader.version ?? 1) < 2) {
 		const ids = new Map(migrated.slice(1).map((entry, i) => [entry.id, prefix[i + 1].id]));
 		for (const entry of migrated) {
@@ -602,7 +630,7 @@ function runPiStreaming(
 					const saved = readStreamingSession(sessionFile);
 					const before = sessionPrefix?.entries ?? [];
 					if (sessionPrefix && (!saved || saved.stat.dev !== sessionPrefix.stat.dev || saved.stat.ino !== sessionPrefix.stat.ino
-						|| !(await matchesStreamingPrefix(before, saved.entries)))) {
+						|| !matchesStreamingPrefix(before, saved.entries))) {
 						throw new Error("Session file was replaced or its existing prefix changed");
 					}
 					if (saved && !saved.entries.length) throw new Error("Missing session header");
@@ -674,17 +702,29 @@ function runPiStreaming(
 	});
 }
 
-async function exportSessionHtml(sessionFile: string, outputDir: string, piPackageRoot: string): Promise<string> {
-	const exportModulePath = path.join(piPackageRoot, "dist", "core", "export-html", "index.js");
-	const moduleUrl = pathToFileURL(exportModulePath).href;
-	const mod = await import(moduleUrl);
-	const exportFromFile = (mod as { exportFromFile?: (inputPath: string, options?: { outputPath?: string }) => string })
-		.exportFromFile;
-	if (typeof exportFromFile !== "function") {
-		throw new Error("exportFromFile not available");
-	}
+export async function exportSessionHtml(
+	sessionFile: string,
+	outputDir: string,
+	runtime: PiRuntimeIdentity,
+	deps: {
+		execFile?: (
+			command: string, args: string[], options: ExecFileOptionsWithStringEncoding,
+			callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+		) => void;
+	} = {},
+): Promise<string> {
 	const outputPath = path.join(outputDir, `${path.basename(sessionFile, ".jsonl")}.html`);
-	return exportFromFile(sessionFile, { outputPath });
+	const { command, args } = getPiSpawnCommand(["--export", sessionFile, outputPath], runtime);
+	return new Promise((resolve, reject) => {
+		const launch = deps.execFile ?? execFile;
+		launch(command, args, { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" }, (error, _stdout, stderr) => {
+			if (!error && fs.existsSync(outputPath)) return resolve(outputPath);
+			const reason = !error ? `exit 0, missing ${outputPath}`
+				: error.signal ? `signal ${error.signal}` : typeof error.code === "number" ? `exit ${error.code}` : error.message;
+			const diagnostic = stderr.trim();
+			reject(new Error(`Pi HTML export failed (${reason})${diagnostic ? `: ${diagnostic}` : ""}`));
+		});
+	});
 }
 
 function createShareLink(htmlPath: string): { shareUrl: string; gistUrl: string } | { error: string } {
@@ -2960,7 +3000,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		if (sessionFile) {
 			try {
 				const exportDir = config.sessionDir ?? path.dirname(sessionFile);
-				const htmlPath = await exportSessionHtml(sessionFile, exportDir, config.runtime.piPackageRoot);
+				const htmlPath = await exportSessionHtml(sessionFile, exportDir, config.runtime);
 				const share = createShareLink(htmlPath);
 				if ("error" in share) shareError = share.error;
 				else {

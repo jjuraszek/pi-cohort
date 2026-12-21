@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createChildHostController } from "../../src/execution-backend/child-host-controller.ts";
 import { createConformanceBackend } from "../../src/execution-backend/testkit.ts";
+import { spawnRunner } from "../../src/runs/background/async-execution.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
 import { capturePiRuntime } from "../../src/runs/shared/pi-spawn.ts";
 import { RESULTS_DIR } from "../../src/shared/types.ts";
@@ -26,19 +27,33 @@ function compiledHost(t: TestContext) {
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
+import fs from "node:fs";
 if (process.env.BUN_BE_BUN === "1") {
 	const [script] = process.argv.splice(1, 1);
 	if (process.argv[1] === "--version") {
 		console.log("1.4.3");
 	} else {
 		if (process.platform === "win32") {
-			const spawn = childProcess.spawn;
-			childProcess.spawn = (file, args, options) => spawn(file, file === process.execPath ? [script, ...args] : args, options);
+			for (const method of ["spawn", "execFile"]) {
+				const launch = childProcess[method];
+				childProcess[method] = (file, args, ...rest) => launch(file, file === process.execPath ? [script, ...args] : args, ...rest);
+			}
 			syncBuiltinESMExports();
 		}
 		await import(pathToFileURL(process.argv[1]).href);
 	}
+} else if (process.argv[2] === "--export") {
+	const [, , , session, output] = process.argv;
+	if (session.endsWith("fail.jsonl")) {
+		console.error("cannot render session");
+		process.exit(17);
+	}
+	fs.writeFileSync(output, "<html>" + fs.readFileSync(session, "utf8") + "</html>");
 } else {
+	if (process.argv.includes("--session")) {
+		const session = process.argv[process.argv.indexOf("--session") + 1];
+		if (fs.existsSync(session + ".migrated")) fs.writeFileSync(session, fs.readFileSync(session + ".migrated"));
+	}
 	process.env.MOCK_PI_QUEUE_DIR = ${JSON.stringify(cwd)};
 	await import(${JSON.stringify(new URL("../support/mock-pi-script.mjs", import.meta.url).href)});
 }
@@ -158,6 +173,39 @@ test("compiled background and resume run without Node or Pi packages on PATH", a
 	assert.equal(host.decoy.callCount(), 0);
 });
 
+for (const filename of ["fork.jsonl", "fail.jsonl"]) {
+	test(`compiled share preserves the completed legacy fork result: ${filename}`, async t => {
+		const { cwd, execPath, decoy } = compiledHost(t);
+		process.env.PATH = process.env.PATH!.split(path.delimiter)[0];
+		const sessionFile = path.join(cwd, filename);
+		const prefix = [
+			{ type: "session", version: 1, id: "legacy", cwd },
+			{ type: "message", message: { role: "hookMessage", content: "history" } },
+			{ type: "compaction", firstKeptEntryIndex: 1, summary: "fork" },
+		];
+		const save = (file: string) => fs.writeFileSync(file, prefix.map(entry => JSON.stringify(entry)).join("\n") + "\n");
+		save(sessionFile);
+		const { migrateSessionEntries } = await import("@earendil-works/pi-coding-agent");
+		migrateSessionEntries(prefix);
+		save(`${sessionFile}.migrated`);
+		const id = path.basename(cwd);
+		const config = { id, cwd, runtime: { kind: "bun-binary", execPath } as const, asyncDir: cwd, sessionDir: cwd,
+			resultPath: path.join(cwd, `${id}.json`), steps: [{ ...first, sessionFile }], share: true, placeholder: "{previous}" };
+		const { pid, error } = spawnRunner(config, id, cwd, cwd);
+		assert.ok(pid, error);
+		const result = await completedBackground({ details: { asyncId: id, asyncDir: cwd }, content: [{ text: id }] }, cwd);
+		assert.equal(result.results[0].output, "compiled child completed");
+		assert.doesNotMatch(fs.readFileSync(path.join(cwd, "events.jsonl"), "utf8"), /subagent\.child\.accounting/);
+		if (filename === "fail.jsonl") {
+			assert.match(result.shareError, /exit 17.*cannot render session/);
+		} else {
+			assert.match(result.shareError, /GitHub CLI/);
+			assert.match(fs.readFileSync(path.join(cwd, "fork.html"), "utf8"), /compiled child completed/);
+		}
+		assert.equal(decoy.callCount(), 0);
+	});
+}
+
 // Paid: set PI_COHORT_LIVE=1 and PI_COHORT_LIVE_PROFILE to a configured Pi agent directory.
 const live = process.env.PI_COHORT_LIVE === "1" && !process.env.CI;
 function liveHost(t: TestContext, host: "pi" | "pi-bolt", renameBeforeDispatch = false) {
@@ -240,6 +288,17 @@ test("live pi-bolt rejects dispatch after renaming a disposable executable", { s
 });
 
 for (const name of ["pi", "pi-bolt"] as const) {
+	test(`live ${name} share exports local HTML without publishing`, { skip: !live, timeout: 220_000 }, async t => {
+		const { cwd, dispatch, root } = liveHost(t, name);
+		const start = dispatch({ agent: "probe", task: "Reply exactly COHORT_OK", async: true, share: true, context: "fresh", cwd });
+		const resultsDir = path.join(root, path.basename(path.dirname(RESULTS_DIR)), path.basename(RESULTS_DIR));
+		const result = await completedBackground(start, resultsDir, 90_000);
+		assert.match(result.shareError, /GitHub CLI/);
+		const { sessionDir } = JSON.parse(fs.readFileSync(path.join(start.details.asyncDir, "status.json"), "utf8"));
+		const html = path.join(sessionDir, `${path.basename(result.sessionFile, ".jsonl")}.html`);
+		assert.match(fs.readFileSync(html, "utf8"), /<html/i);
+	});
+
 	test(`live ${name} background, status and resume`, { skip: !live, timeout: 300_000 }, async t => {
 		const { cwd, dispatch, root } = liveHost(t, name);
 		const resultsDir = path.join(root, path.basename(path.dirname(RESULTS_DIR)), path.basename(RESULTS_DIR));
