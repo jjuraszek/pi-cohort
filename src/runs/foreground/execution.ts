@@ -82,6 +82,7 @@ import {
 	createExternalExecution,
 	externalExecutionDiagnosticCode,
 	ExternalStartDeadlineError,
+	ExternalSurfaceLostError,
 	isInterruptedExternalAttemptError,
 	type ExternalExecution,
 	type ExternalExecutionOptions,
@@ -874,7 +875,7 @@ async function runOwnedSync(
 				});
 				await externalOwner.ready;
 			} catch (error) {
-				lastResult = failedResult(agentName, task, error instanceof PiRuntimeLaunchError ? error.message : safeExternalFailure("startup"));
+				lastResult = failedResult(agentName, task, error instanceof PiRuntimeLaunchError || error instanceof ExternalSurfaceLostError ? error.message : safeExternalFailure("startup"));
 				rewriteCappedResult(lastResult);
 			}
 		}

@@ -100,6 +100,7 @@ import {
 	ExternalAttemptSetupError,
 	externalExecutionDiagnosticCode,
 	ExternalStartDeadlineError,
+	ExternalSurfaceLostError,
 	isInterruptedExternalAttemptError,
 	readPendingAttemptUsage,
 	type ExternalExecution,
@@ -988,7 +989,7 @@ async function runSingleStepAttempts(
 				const attemptId = `${ctx.id}-${ctx.flatIndex}-attempt-${index}`;
 				let piArgs: ReturnType<typeof buildPiArgs> | undefined;
 				let run: import("./external-attempt.ts").ExternalBackgroundAttemptResult;
-				let startDeadlinePassed = false;
+				let unretryable = false;
 				try {
 					try {
 						piArgs = buildPiArgs({
@@ -1048,7 +1049,7 @@ async function runSingleStepAttempts(
 							break;
 						}
 						if (error instanceof PiRuntimeLaunchError || error instanceof ExternalAttemptSetupError) throw error;
-						startDeadlinePassed = error instanceof ExternalStartDeadlineError;
+						unretryable = error instanceof ExternalStartDeadlineError || error instanceof ExternalSurfaceLostError;
 						const interrupted = isInterruptedExternalAttemptError(error);
 						run = {
 							stderr: "",
@@ -1056,7 +1057,7 @@ async function runSingleStepAttempts(
 							interrupted,
 							messages: [],
 							usage: await readPendingAttemptUsage(attemptSessionFile, { runId: ctx.id, childId, attemptId }) ?? emptyUsage(),
-							error: interrupted || startDeadlinePassed ? (error as Error).message : safeExternalFailure("attempt", error),
+							error: interrupted || unretryable ? (error as Error).message : safeExternalFailure("attempt", error),
 							finalOutput: "",
 							executionHandle: externalOwner.handle,
 						};
@@ -1126,7 +1127,7 @@ async function runSingleStepAttempts(
 				finalOutputSnapshot = outputSnapshot;
 				finalResult = { ...run, exitCode: effectiveExitCode, model: candidate ?? run.model, error, structuredOutput } as RunPiStreamingResult & { structuredOutput?: unknown };
 				if (run.interrupted || attempt.success || completionGuardTriggered || blockedError) break;
-				if (startDeadlinePassed || !isRetryableModelFailure(error) || index === candidates.length - 1) break;
+				if (unretryable || !isRetryableModelFailure(error) || index === candidates.length - 1) break;
 				attemptNotes.push(formatModelAttemptNote(attempt, candidates[index + 1]));
 			}
 		} catch (error) {

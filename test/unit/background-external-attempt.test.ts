@@ -5,6 +5,8 @@ import * as os from "node:os";
 import childProcess, * as childProcessNamespace from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { runSingleStep } from "../../src/runs/background/subagent-runner.ts";
+import { registerExecutionBackend } from "../../src/execution-backend/registry.ts";
+import { createConformanceBackend } from "../../src/execution-backend/testkit.ts";
 import { PiRuntimeLaunchError } from "../../src/runs/shared/pi-spawn.ts";
 import { applyChildEventToLifecycle, deriveActivityState, resolveControlConfig, type TurnLifecycleState } from "../../src/runs/shared/subagent-control.ts";
 import { after, describe, it } from "node:test";
@@ -97,6 +99,34 @@ describe("runExternalBackgroundAttempt", () => {
 		assert.equal(observation.nodeExecPath, selectedRuntime.nodeExecPath);
 		assert.equal(observation.piPackageRoot, selectedRuntime.piPackageRoot);
 		mockPi.reset();
+	});
+	it("finalizes one failed model without fallback when the backend disconnects before readiness", { skip: process.platform === "win32" }, async t => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "background-host-"));
+		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+		const backend = createConformanceBackend();
+		t.after(registerExecutionBackend({
+			...backend,
+			async launch(request) {
+				const lease = await backend.launch(request);
+				lease.push({ type: "backend_disconnected", reason: "private backend details" });
+				return lease;
+			},
+		}));
+		const outputFile = path.join(dir, "output.log");
+		const result = await runSingleStep({ agent: "test", task: "test", modelCandidates: ["first", "second"] }, {
+			runtime, cwd: dir, outputFile, sessionDir: dir, id: "startup", childId: "child", flatIndex: 0, flatStepCount: 1,
+			placeholder: "{previous}", previousOutput: "", sessionEnabled: false,
+			executionBackendConfig: { protocolVersion: 1, userPreference: backend.name, registrations: [] },
+		});
+		assert.equal(result.error, "External backend disconnected before host became ready.\nProcess termination could not be confirmed; manual cleanup may be required.");
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.interrupted, false);
+		assert.deepEqual(result.attemptedModels, ["first"]);
+		assert.equal(result.modelAttempts?.length, 1);
+		assert.equal(fs.readFileSync(outputFile, "utf8"), result.output);
+		assert.equal(result.executionSurface?.retained, true);
+		assert.equal(backend.state.releaseCount, 1);
+		assert.equal(backend.state.closed.size, 0);
 	});
 	it("rejects a typed launch failure without calling the owner", async () => {
 		const { owner, calls } = makeOwner(() => baseAttemptResult());

@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- External subagents fail immediately instead of waiting for the 30-second startup timeout when the host exits, the pane closes, or the backend disconnects before the host is ready. (#92)
+
 ## [8.7.0] - 2026-12-10
 
 ### Added
