@@ -3,9 +3,9 @@
 base: 09d9247d89b31bcd856779202d90bef4c8695bfc
 verification: env -u PI_CODING_AGENT_DIR npm run test:all
 checks: commands
-iterations: 8
+iterations: 9
 allowance: 10
-returned: 7 | home | 475d144e86e2a21181b83d310fde55224c601e97
+returned: 9 | home | 21cbd98203c803922cadb43e47c369c738f0216b
 
 | row | status | attempts | evidence |
 |---|---|---|---|
@@ -17,7 +17,7 @@ returned: 7 | home | 475d144e86e2a21181b83d310fde55224c601e97
 | 6 | done | 1 | timeout -k 30 90 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/doctor.test.ts test/integration/doctor-executor.test.ts test/integration/compiled-pi-host.test.ts; 16 passed, 0 failed, 9 opt-in skipped; PI_COHORT_LIVE=1 doctor passed separately on pi and pi-bolt with async support available and no capture failure; pi-bolt used PATH=/usr/bin:/bin without node |
 | 7 | done | 1 | timeout -k 30 90 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/package-manifest.test.ts test/unit/structured-output.test.ts test/unit/pi-spawn-install-root.test.ts test/unit/dynamic-fanout.test.ts test/unit/execution-backend-reload.test.ts test/integration/compiled-pi-host.test.ts; 88 passed, 0 failed, 11 opt-in skipped; PI_COHORT_LIVE=1 packed installs on pi and pi-bolt separately registered subagent without host-package warnings and reloaded a backend; pi-bolt validated email outside Pi with PATH=/usr/bin:/bin without node or typebox on disk |
 | 8 | done | 0 | timeout -k 30 180 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/async-resume.test.ts test/integration/runtime-inheritance.test.ts test/integration/runtime-sdk-host.test.ts; 51 passed, 0 failed; CLI and SDK kept the parent installation and rejected missing runtime files |
-| 9 | open | 0 | timeout -k 30 10 python3 -c 'assert (lambda doc: "Single-file Pi binaries and hosts" not in doc and all(term in doc for term in ("Pi-Bolt", "BUN_BE_BUN=1", "settings.npmCommand", "manifest-less", "PATH", "Node", "CLI", "SDK")))(open("README.md").read())'; README still declares single-file Pi binaries unsupported |
+| 9 | done | 1 | timeout -k 30 10 python3 -c 'assert (lambda doc: "Single-file Pi binaries and hosts" not in doc and all(term in doc for term in ("Pi-Bolt", "BUN_BE_BUN=1", "settings.npmCommand", "manifest-less", "PATH", "Node", "CLI", "SDK")))(open("README.md").read())'; README contract check passed for compiled Pi and Node CLI and SDK hosts |
 
 ## Decisions
 row 0 done | seeded 3 rows, closed 0 on baseline | 1
@@ -29,3 +29,4 @@ row 4 done | External child hosts launch the pinned compiled executable without 
 row 5 done | The detached runner migrates legacy fork history without the Pi SDK and exported local HTML through both pinned live hosts without publishing. | Extend the detached import guard in pi-spawn-install-root.test.ts to reject typebox when structured-output.ts switches validators.
 row 6 done | Doctor shows the captured runtime and available async support on both live hosts, including Pi-Bolt without Node on PATH. | Reuse the live doctor assertions in compiled-pi-host.test.ts to check runtime capture in a packed installation.
 row 7 done | Packed installs registered subagent and reloaded a backend on both live hosts, including Pi-Bolt without Node, using Ajv for detached validation. | Reuse the packed install test in compiled-pi-host.test.ts to check dependency resolution outside Pi's extension loader.
+row 9 done | The README explains Node-free installs, compiled Pi helper requirements, and how children and resumed runs stay pinned to the original compiled or Node runtime. | Reuse the Supported runtimes section in README.md to check installation and launch requirements.

@@ -33,15 +33,20 @@ Four independent extensions for the [pi coding agent](https://github.com/earendi
 
 ## Installation
 
-Requires Pi >=1.5.0.
+Requires Pi >=1.5.0. For a Node-free install with upstream compiled Pi, first set `settings.npmCommand` to a package manager that runs without Node, such as `["bun"]`. Upstream Pi defaults to `npm`.
 
 ```bash
 pi install npm:pi-cohort
 ```
 
-That is the only required step.
+### Supported runtimes
 
-Children and detached coordinators use the originating parent's resolved Node executable and Pi entry path directly, bypassing `PATH`. Revival keeps that original runtime even when requested from a different parent installation. When the parent is not launched through Pi's CLI (an SDK-hosted session such as Pi Web, where `process.argv[1]` is the host's entry), children use the Pi installation this extension was loaded from: the package directory Pi reports for itself, accepted only when it is `@earendil-works/pi-coding-agent` and its declared `bin.pi` resolves inside that package. Single-file Pi binaries and hosts whose `process.execPath` is not a Node binary remain unsupported. These paths are not a version lock: replacing Node or Pi in place changes what runs. If the original installation is removed, restore it at the recorded paths or start a new run; there is no fallback to the current parent's installation. Legacy records without an original runtime identity remain inspectable but cannot be revived - start a new run.
+Children and detached coordinators use the original parent's runtime, even when you resume a run from another Pi installation:
+
+- **Standalone Pi compiled with Bun >=1.4.3** (verified on Pi-Bolt): children run the parent executable directly. No Node installation is required. Background runs and external execution backends require the executable's `BUN_BE_BUN=1` interpreter mode. `pi-cohort` sets it only for helper scripts. Bun's virtual entry path alone cannot prove that a manifest-less binary is Pi.
+- **Node >=20**: CLI sessions pin the parent's Node executable and Pi entry path. SDK sessions such as Pi Web use the parent's Node executable and the Pi installation that loaded the extension. `pi-cohort` accepts the package directory Pi reports only if it belongs to `@earendil-works/pi-coding-agent` and its declared `bin.pi` resolves inside that package.
+
+These paths are not a version lock: replacing Node or Pi in place changes what runs. If a recorded file disappears, launch fails without falling back to `PATH` or the current parent's installation. Restore the original paths or start a new run. You can inspect legacy records without a runtime identity but cannot resume them.
 
 ## Execution backend extension API
 
