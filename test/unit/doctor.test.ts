@@ -63,7 +63,7 @@ describe("buildDoctorReport", () => {
 			};
 			for (const dir of Object.values(paths)) fs.mkdirSync(dir, { recursive: true });
 
-			const report = buildDoctorReport({
+			const input: Parameters<typeof buildDoctorReport>[0] = {
 				cwd: root,
 				runtime: mockPi.runtime,
 				config: { defaultSessionDir: "~/subagent-sessions" } as ExtensionConfig,
@@ -91,8 +91,8 @@ describe("buildDoctorReport", () => {
 						{ name: "package-skill", source: "user-package" },
 					],
 				},
-			});
-
+			};
+			const report = buildDoctorReport(input);
 			assert.match(report, /^Subagents doctor report/);
 			assert.ok(report.includes(`- cwd: ${root}`));
 			assert.match(report, /- async support: available/);
@@ -103,6 +103,16 @@ describe("buildDoctorReport", () => {
 			assert.match(report, /- agents: total 4 \(builtin 1, user 1, project 2\)/);
 			assert.match(report, /- chains: total 2 \(builtin 0, user 1, project 1\)/);
 			assert.match(report, /- skills: total 2 \(project 1, user-package 1\)/);
+
+			const compiled = buildDoctorReport({
+				...input,
+				runtime: { kind: "bun-binary", execPath: process.execPath },
+				deps: { ...input.deps, isAsyncAvailable: runtime => runtime.kind === "bun-binary" },
+			});
+			assert.ok(compiled.includes(`- runtime: compiled Pi executable ${process.execPath}`));
+			assert.match(compiled, /- async support: available/);
+			assert.doesNotMatch(compiled, /runtime capture: failed/);
+			assert.ok(report.includes(`- runtime: ${mockPi.runtime.nodeExecPath} ${mockPi.runtime.piEntryPath}`));
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

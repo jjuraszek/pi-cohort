@@ -28,6 +28,39 @@ function hostEntry(t: { after: (fn: () => void) => void }) {
 	return fs.realpathSync.native(entry);
 }
 
+for (const layout of ["manifest-less", "staged manifest"] as const) {
+	it(`pins the compiled Pi executable without a JS entry (${layout})`, (t) => {
+		const { root, entry } = piPackage(t);
+		fs.unlinkSync(entry);
+		if (layout === "manifest-less") fs.unlinkSync(path.join(root, "package.json"));
+		const execPath = path.join(root, "pi-bin");
+		fs.writeFileSync(execPath, "", { mode: 0o755 });
+		const args = ["--mode", "json", "a task with spaces"];
+		for (const argv1 of ["/$bunfs/root/pi", "/~BUN/pi", "/%7EBUN/pi", "C:\\~BUN\\pi", "C:/%7EBUN/pi"]) {
+			const runtime = spawn.capturePiRuntime({ bunVersion: "1.4.3", execPath, argv1, installRoot: root });
+			assert.deepEqual(runtime, { kind: "bun-binary", execPath }, argv1);
+			assert.deepEqual(spawn.getPiSpawnCommand(args, runtime), { command: execPath, args }, argv1);
+		}
+	});
+}
+
+it("rejects non-rooted and empty Bun entries even with a usable Pi CLI on disk", (t) => {
+	const { root } = piPackage(t);
+	for (const argv1 of ["/other/$bunfs/pi", "prefix/~BUN/pi", "foo/%7EBUN/pi", "/$bunfs/", "/~BUN/", "C:\\%7EBUN\\"]) {
+		assert.throws(() => spawn.capturePiRuntime({ bunVersion: "1.4.3", argv1, installRoot: root }), spawn.PiRuntimeLaunchError, argv1);
+	}
+});
+
+it("rejects a foreign compiled manifest even when the virtual entry looks like Pi", (t) => {
+	const foreign = piPackage(t, { name: "@other/package" });
+	assert.throws(() => spawn.capturePiRuntime({ bunVersion: "1.4.3", argv1: "/$bunfs/root/pi", installRoot: foreign.root }), spawn.PiRuntimeLaunchError);
+});
+
+it("rejects a non-Node host even with a usable Pi installation root", (t) => {
+	const { root } = piPackage(t);
+	assert.throws(() => spawn.capturePiRuntime({ nodeVersion: "", argv1: hostEntry(t), installRoot: root }), spawn.PiRuntimeLaunchError);
+});
+
 it("falls back to the installation root when argv[1] is not Pi's CLI", (t) => {
 	const install = piPackage(t);
 	const runtime = spawn.capturePiRuntime({ execPath: process.execPath, argv1: hostEntry(t), installRoot: install.root });
