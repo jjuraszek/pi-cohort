@@ -11,6 +11,7 @@ import { PiRuntimeLaunchError } from "../../src/runs/shared/pi-spawn.ts";
 import { PI_COHORT_CHILD_HOST_CONFIG } from "../../src/execution-backend/child-host-runtime.ts";
 import { CHILD_HOST_PROTOCOL_VERSION, decodeChildHostFrames, encodeChildHostMessage } from "../../src/execution-backend/child-host-protocol.ts";
 import type { ExecutionBackend, ExecutionBackendEvent, ExecutionSurfaceRequest } from "../../src/execution-backend/types.ts";
+import { createConformanceBackend, type ConformanceLease } from "../../src/execution-backend/testkit.ts";
 
 const backend: ExecutionBackend = {
 	name: "test", protocolVersion: 1,
@@ -354,6 +355,33 @@ describe("execution child host controller releaseObserver", () => {
 
 
 describe("execution child host lifetime", () => {
+	const tick = () => new Promise(resolve => setImmediate(resolve));
+
+	for (const [event, message] of [
+		[{ type: "exited", status: 1, signal: null }, "External host exited before becoming ready"],
+		[{ type: "surface_closed", requested: false }, "External surface closed before host became ready"],
+		[{ type: "backend_disconnected", surface: { kind: "other", id: "other" }, reason: "private detail" }, "External backend disconnected before host became ready"],
+	] as const) it(`rejects readiness immediately on ${event.type} before host_ready`, async () => {
+		const { server, dependencies } = fakeHostDependencies();
+		const controller = await createChildHostController({ runtime, backend: createConformanceBackend(), runId: "run", childId: "child", cwd: os.tmpdir(), signal: new AbortController().signal }, dependencies);
+		const lease = controller.lease as ConformanceLease;
+		try {
+			const socket = server.connect();
+			let exited = false;
+			void controller.hostExit.then(() => { exited = true; });
+			if (event.type !== "backend_disconnected") {
+				lease.push({ ...event, surface: { ...lease.handle.surface, kind: "other" } });
+				lease.push({ ...event, surface: { ...lease.handle.surface, id: "other" } });
+				await Promise.race([controller.ready, tick()]);
+				assert.equal(exited, false);
+			}
+			lease.push(event);
+			await assert.rejects(Promise.race([controller.ready, tick()]), { kind: event.type, message });
+			assert.equal(exited, event.type === "exited");
+			assert.equal(socket.destroys, 1);
+		} finally { controller.dispose(); await controller.releaseObserver(); }
+	});
+
 	for (const earlyReady of [false, true]) it(`detaches launch cancellation at readiness (early=${earlyReady})`, async () => {
 		const aborter = new AbortController();
 		const { server, dependencies } = fakeHostDependencies();
@@ -412,7 +440,6 @@ describe("execution child host lifetime", () => {
 			assert.ok(controller.hostExit instanceof Promise);
 			let observed = false;
 			void controller.hostExit.then(() => { observed = true; });
-			const tick = () => new Promise(resolve => setImmediate(resolve));
 			for (const event of [
 				{ type: "exited", surface: { kind: "test", id: "other" }, status: 0, signal: null },
 				{ type: "exited", surface: { kind: "other", id: "1" }, status: 0, signal: null },
