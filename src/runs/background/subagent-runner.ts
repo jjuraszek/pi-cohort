@@ -12,7 +12,7 @@ import type { FileEntry } from "@earendil-works/pi-coding-agent";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { formatInterruptedCleanup } from "../../shared/formatters.ts";
 import { appendJsonl, getArtifactPaths } from "../../shared/artifacts.ts";
-import { getPiSpawnCommand, parsePiRuntime, PiRuntimeLaunchError, type PiRuntimeIdentity } from "../shared/pi-spawn.ts";
+import { formatPiRuntimeTarget, getPiSpawnCommand, parsePiRuntime, PiRuntimeLaunchError, type PiRuntimeIdentity } from "../shared/pi-spawn.ts";
 import { captureSingleOutputSnapshot, finalizeSingleOutput, formatFileOnlyFailure, formatSavedOutputReference, getSingleOutputErrorMessages, resolveSingleOutput, type SingleOutputSnapshot } from "../shared/single-output.ts";
 import {
 	type ActivityState,
@@ -669,7 +669,7 @@ function runPiStreaming(
 			clearDrainTimers();
 			clearStdioGuard();
 			outputStream.end();
-			reject(new PiRuntimeLaunchError(`Failed to spawn selected Pi runtime ${runtime.nodeExecPath} ${runtime.piEntryPath}: ${String(spawnError)}`));
+			reject(new PiRuntimeLaunchError(`Failed to spawn selected Pi runtime ${formatPiRuntimeTarget(runtime)}: ${String(spawnError)}`));
 		});
 	});
 }
@@ -3086,6 +3086,8 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+// Only the runner needs interpreter mode. Its children must start Pi itself.
+if (isMain) delete process.env.BUN_BE_BUN;
 const configArg = isMain ? process.argv[2] : undefined;
 if (configArg) {
 	try {

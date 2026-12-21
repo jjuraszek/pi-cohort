@@ -2,7 +2,7 @@ import fs from "node:fs";
 import * as path from "node:path";
 import { ASYNC_DIR, LEGACY_ASYNC_DIR, RESULTS_DIR, type AsyncStatus } from "../../shared/types.ts";
 import { reconcileAsyncRun } from "./stale-run-reconciler.ts";
-import { parsePiRuntime, type PiRuntimeIdentity } from "../shared/pi-spawn.ts";
+import { parsePiRuntime, piRuntimeEquals, type PiRuntimeIdentity } from "../shared/pi-spawn.ts";
 
 export function isLegacyAsyncDir(asyncDir: string): boolean {
 	try { assertInsideRoot(LEGACY_ASYNC_DIR, asyncDir, "Async run directory"); return true; } catch { return false; }
@@ -319,7 +319,7 @@ export function resolveAsyncResumeTarget(params: AsyncResumeParams, deps: AsyncR
 	const runtime = parsePiRuntime(status ? status.runtime : result?.runtime, statusPath ?? location.resultPath ?? "Async run");
 	if (status && result?.runtime !== undefined) {
 		const other = parsePiRuntime(result.runtime, location.resultPath!);
-		if (runtime.nodeExecPath !== other.nodeExecPath || runtime.piEntryPath !== other.piEntryPath || runtime.piPackageRoot !== other.piPackageRoot) throw new Error("Async status and result runtime identities conflict; a new run is required.");
+		if (!piRuntimeEquals(runtime, other)) throw new Error("Async status and result runtime identities conflict; a new run is required.");
 	}
 	const runId = status?.runId ?? result?.runId ?? result?.id ?? location.resolvedId ?? (location.asyncDir ? path.basename(location.asyncDir) : "unknown");
 	const state = status?.state ?? (result ? resultState(result) : undefined);

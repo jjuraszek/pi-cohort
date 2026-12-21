@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
 import { capturePiRuntime } from "../../src/runs/shared/pi-spawn.ts";
+import { RESULTS_DIR } from "../../src/shared/types.ts";
 import { createEventBus, createMockPi, createTempDir, makeAgent, makeMinimalCtx, removeTempDir } from "../support/helpers.ts";
 
 function compiledHost(t: TestContext) {
@@ -19,8 +20,25 @@ function compiledHost(t: TestContext) {
 	});
 	const script = path.join(cwd, "pi-bin.mjs");
 	fs.writeFileSync(script, `#!${process.execPath}
-process.env.MOCK_PI_QUEUE_DIR = ${JSON.stringify(cwd)};
-await import(${JSON.stringify(new URL("../support/mock-pi-script.mjs", import.meta.url).href)});
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { pathToFileURL } from "node:url";
+if (process.env.BUN_BE_BUN === "1") {
+	const [script] = process.argv.splice(1, 1);
+	if (process.argv[1] === "--version") {
+		console.log("1.4.3");
+	} else {
+		if (process.platform === "win32") {
+			const spawn = childProcess.spawn;
+			childProcess.spawn = (file, args, options) => spawn(file, file === process.execPath ? [script, ...args] : args, options);
+			syncBuiltinESMExports();
+		}
+		await import(pathToFileURL(process.argv[1]).href);
+	}
+} else {
+	process.env.MOCK_PI_QUEUE_DIR = ${JSON.stringify(cwd)};
+	await import(${JSON.stringify(new URL("../support/mock-pi-script.mjs", import.meta.url).href)});
+}
 `, { mode: 0o755 });
 	fs.writeFileSync(path.join(cwd, "default-response.json"), JSON.stringify({ output: "compiled child completed" }));
 	let execPath = script;
@@ -28,11 +46,13 @@ await import(${JSON.stringify(new URL("../support/mock-pi-script.mjs", import.me
 		// Windows does not honor shebangs. Give the copied interpreter the same script at spawn.
 		execPath = path.join(cwd, "pi-bin.exe");
 		fs.copyFileSync(process.execPath, execPath);
-		const spawn = childProcess.spawn;
-		const hook = t.mock.method(childProcess, "spawn", (file, args, options) =>
-			spawn(file, file === execPath ? [script, ...args] : args, options));
+		for (const method of ["spawn", "spawnSync"] as const) {
+			const spawn = childProcess[method];
+			const hook = t.mock.method(childProcess, method, (file, args, options) =>
+				spawn(file, file === execPath ? [script, ...args] : args, options));
+			t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+		}
 		syncBuiltinESMExports();
-		t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
 	}
 	const executor = createSubagentExecutor({
 		captureRuntime: () => capturePiRuntime({ execPath, installRoot: cwd, bunVersion: "1.4.3", argv1: "/$bunfs/root/pi" }),
@@ -78,6 +98,36 @@ for (const async of [false, true]) {
 		assert.equal(host.decoy.callCount(), 0);
 	});
 }
+
+async function completedBackground(start, resultsDir = RESULTS_DIR, timeout = 15_000) {
+	assert.ok(start.details?.asyncId, start.content[0].text);
+	const { asyncId, asyncDir } = start.details;
+	const resultPath = path.join(resultsDir, `${asyncId}.json`);
+	const deadline = Date.now() + timeout;
+	while (!fs.existsSync(resultPath)) {
+		if (Date.now() >= deadline) assert.fail(`No result for ${asyncId}: ${fs.readFileSync(path.join(asyncDir, "runner.log"), "utf8")}`);
+		await new Promise(resolve => setTimeout(resolve, 100));
+	}
+	const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
+	const status = JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf8"));
+	assert.equal(result.state, "complete", result.summary);
+	assert.equal(status.state, "complete");
+	assert.deepEqual(status.runtime, result.runtime);
+	return result;
+}
+
+test("compiled background and resume run without Node or Pi packages on PATH", async t => {
+	const host = compiledHost(t);
+	process.env.PATH = process.env.PATH!.split(path.delimiter)[0]; // decoy only, restored by uninstall
+	const initial = await completedBackground(await host.execute({ ...first, async: true }));
+	const resumed = await completedBackground(await host.execute({ action: "resume", id: initial.id, message: "Continue" }));
+	for (const result of [initial, resumed]) {
+		assert.deepEqual(result.runtime, { kind: "bun-binary", execPath: host.execPath });
+		assert.equal(result.results[0].output, "compiled child completed");
+	}
+	assert.notEqual(initial.id, resumed.id);
+	assert.equal(host.decoy.callCount(), 0);
+});
 
 // Paid: set PI_COHORT_LIVE=1 and PI_COHORT_LIVE_PROFILE to a configured Pi agent directory.
 const live = process.env.PI_COHORT_LIVE === "1" && !process.env.CI;
@@ -161,6 +211,19 @@ test("live pi-bolt rejects dispatch after renaming a disposable executable", { s
 });
 
 for (const name of ["pi", "pi-bolt"] as const) {
+	test(`live ${name} background, status and resume`, { skip: !live, timeout: 300_000 }, async t => {
+		const { cwd, dispatch, root } = liveHost(t, name);
+		const resultsDir = path.join(root, path.basename(path.dirname(RESULTS_DIR)), path.basename(RESULTS_DIR));
+		const initial = await completedBackground(dispatch({ agent: "probe", task: "Reply exactly COHORT_OK", async: true, cwd }), resultsDir, 90_000);
+		assert.equal(initial.runtime.kind, name === "pi" ? "node" : "bun-binary");
+		assert.match(initial.results[0].output, /COHORT_OK/);
+		const status = dispatch({ action: "status", id: initial.id });
+		assert.match(status.content[0].text, /complete/i);
+		const resumed = await completedBackground(dispatch({ action: "resume", id: initial.id, message: "Reply exactly RESUMED_OK" }), resultsDir, 90_000);
+		assert.deepEqual(resumed.runtime, initial.runtime);
+		assert.match(resumed.results[0].output, /RESUMED_OK/);
+	});
+
 	test(`live ${name} foreground single, parallel and structured chain`, { skip: !live }, t => {
 		const { cwd, dispatch } = liveHost(t, name);
 		const probe = { agent: "probe", task: "Reply exactly COHORT_OK", cwd };

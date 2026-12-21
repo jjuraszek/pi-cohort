@@ -168,6 +168,12 @@ export function parsePiRuntime(value: unknown, source: string): PiRuntimeIdentit
 	throw new PiRuntimeLaunchError(`${source}: invalid runtime identity; a new run is required`);
 }
 
+export function piRuntimeEquals(a: PiRuntimeIdentity, b: PiRuntimeIdentity): boolean {
+	if (a.kind === "bun-binary") return b.kind === "bun-binary" && a.execPath === b.execPath;
+	return b.kind === "node" && a.nodeExecPath === b.nodeExecPath
+		&& a.piEntryPath === b.piEntryPath && a.piPackageRoot === b.piPackageRoot;
+}
+
 export function formatPiRuntimeTarget(runtime: PiRuntimeIdentity): string {
 	return runtime.kind === "bun-binary" ? `compiled Pi executable ${runtime.execPath}` : `${runtime.nodeExecPath} ${runtime.piEntryPath}`;
 }
