@@ -288,6 +288,17 @@ test("live pi-bolt rejects dispatch after renaming a disposable executable", { s
 });
 
 for (const name of ["pi", "pi-bolt"] as const) {
+	test(`live ${name} doctor reports the captured runtime`, { skip: !live }, t => {
+		const { dispatch, executable } = liveHost(t, name);
+		const report = dispatch({ action: "doctor" }).content[0].text;
+		const target = name === "pi-bolt"
+			? `compiled Pi executable ${path.join(path.dirname(fs.realpathSync.native(executable)), "pi-bin")}`
+			: `${process.execPath} /`;
+		assert.ok(report.includes(`- runtime: ${target}`), report);
+		assert.match(report, /^- async support: available$/m);
+		assert.doesNotMatch(report, /runtime capture: failed/);
+	});
+
 	test(`live ${name} share exports local HTML without publishing`, { skip: !live, timeout: 220_000 }, async t => {
 		const { cwd, dispatch, root } = liveHost(t, name);
 		const start = dispatch({ agent: "probe", task: "Reply exactly COHORT_OK", async: true, share: true, context: "fresh", cwd });

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { discoverAgentsAll, type AgentSource } from "../agents/agents.ts";
-import type { PiRuntimeIdentity } from "../runs/shared/pi-spawn.ts";
+import { formatPiRuntimeTarget, type PiRuntimeIdentity } from "../runs/shared/pi-spawn.ts";
 import { isAsyncAvailable } from "../runs/background/async-execution.ts";
 import { discoverAvailableSkills, type SkillSource } from "../agents/skills.ts";
 import {
@@ -192,7 +192,8 @@ export function buildDoctorReport(input: DoctorReportInput): string {
 		"",
 		"Runtime",
 		`- cwd: ${input.cwd}`,
-		...(input.runtimeError ? [`- runtime capture: failed - ${input.runtimeError}`] : input.runtime ? [] : ["- runtime capture: not available"]),
+		input.runtime ? `- runtime: ${formatPiRuntimeTarget(input.runtime)}`
+			: input.runtimeError ? `- runtime capture: failed - ${input.runtimeError}` : "- runtime capture: not available",
 		lineFromCheck("async support", () => `- async support: ${input.runtime && deps.isAsyncAvailable(input.runtime) ? "available" : "unavailable"}`),
 		...formatSessionLines(input),
 		"",
