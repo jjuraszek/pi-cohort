@@ -89,7 +89,9 @@ Debug artifacts live under `{sessionDir}/subagent-artifacts/` or a user-scoped t
 - `{runId}_{agent}.jsonl`
 - `{runId}_{agent}_meta.json`
 
-Metadata records timing, usage, exit code, final model, attempted models, and fallback attempt outcomes.
+Metadata records the timestamp, exit code, final model, attempted models, and fallback attempt outcomes. Foreground metadata also includes duration and usage.
+
+For external backends, foreground and background `*_meta.json` files record the full `executionSurface.handle` before the runner finalizes the lease. After finalization, an atomic rewrite adds `executionSurface.retained` and updates the exit code and any foreground error. If the rewrite fails, the run reports a failure and the original file keeps the handle without `retained`. Native runs and runs that never acquired a lease omit `executionSurface`.
 
 Session files are stored under a per-run session directory. With `context: "fork"`, each child starts with `--session <branched-session-file>` produced from the parent's current leaf. That is a real session fork, not an injected summary.
 

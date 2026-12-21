@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { runSync } from "../../src/runs/foreground/execution.ts";
+import { emptyUsage } from "../../src/runs/foreground/attempt-finalization.ts";
+import { getArtifactPaths } from "../../src/shared/artifacts.ts";
 import { createMockPi, makeAgent } from "../support/helpers.ts";
 import { editCall, forkWithParentEdit } from "../support/fork-with-parent-edit.ts";
 import { ChildHostLeaseError, type ChildHostAttempt, type ChildHostController, type ChildHostExit } from "../../src/execution-backend/child-host-controller.ts";
@@ -368,6 +371,43 @@ describe("external foreground execution owner", () => {
 		} finally {
 			fs.rmSync(directory, { recursive: true, force: true });
 		}
+	});
+
+	it("keeps the original metadata and delivered disposition when the settled rewrite fails", async t => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "foreground-metadata-"));
+		t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+		const mock = createMockPi();
+		mock.install();
+		t.after(() => mock.uninstall());
+		const { metadataPath, outputPath } = getArtifactPaths(directory, "run", "worker");
+		const rename = fs.renameSync;
+		const failure = t.mock.method(fs, "renameSync", (from, to) => {
+			if (to === metadataPath) throw new Error("private rename failure");
+			return rename(from, to);
+		});
+		syncBuiltinESMExports();
+		t.after(() => { failure.mock.restore(); syncBuiltinESMExports(); });
+		const fake = harness();
+		fake.ready.resolve();
+		const owner = await ownerFrom(fake);
+		const finish = t.mock.method(owner, "finish");
+		const result = await runSync(directory, [makeAgent("worker")], "worker", "Inspect", {
+			runtime: mock.runtime, runId: "run", artifactsDir: directory,
+			outputMode: "file-only", outputPath: path.join(directory, "reply.md"),
+		}, {
+			selectBackend: async () => ({ selection: { kind: "external", backend: fake.backend, detection: await fake.backend.detect() }, diagnostics: [] }),
+			createExternalOwner: async () => owner,
+			runExternalAttempt: async () => ({ id: "child", agent: "worker", task: "Inspect", exitCode: 0, usage: emptyUsage(), finalOutput: "answer" }),
+		});
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.error, "External execution cleanup failed");
+		assert.equal(result.finalOutput, `Full reply preserved at ${outputPath}`);
+		assert.deepEqual(finish.mock.calls.map(call => call.arguments), [["delivered"]]);
+		assert.deepEqual(result.executionSurface, { handle, retained: false });
+		const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+		assert.equal(metadata.exitCode, 0);
+		assert.deepEqual(metadata.executionSurface, { handle });
+		assert.equal(fs.readdirSync(directory).some(file => file.endsWith(".tmp")), false);
 	});
 
 	it("does not credit a forked foreground worker for its parent's edit", async t => {

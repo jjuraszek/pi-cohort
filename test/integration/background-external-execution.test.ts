@@ -806,8 +806,8 @@ test("runSingleStep retains an external leaf when its async output file cannot b
 	});
 });
 
-test("runSingleStep retains external leaves when artifact writes or finish fail", unixOnly, async t => {
-	for (const target of ["output", "metadata", "child-failure", "finish-failure"] as const) await t.test(target, async () => {
+test("runSingleStep preserves the external disposition when artifact writes or finish fail", unixOnly, async t => {
+	for (const target of ["output", "metadata", "child-failure", "finish-failure", "rewrite"] as const) await t.test(target, async t => {
 		const tempDir = createTempDir(`bg-runner-artifact-${target}-`);
 		const binDir = path.join(tempDir, "bin");
 		const argsPath = path.join(tempDir, "pi-args.json");
@@ -823,6 +823,17 @@ test("runSingleStep retains external leaves when artifact writes or finish fail"
 		const hosts: ReturnType<typeof spawn>[] = [];
 		const lifecycle: BackendLifecycle = { releases: 0, closes: 0 };
 		if (target === "finish-failure") lifecycle.releaseError = "SENTINEL_FINISH_SECRET";
+		const rename = fs.renameSync;
+		let rewrites = 0;
+		const hook = t.mock.method(fs, "renameSync", (from, to) => {
+			if (to === artifactPaths.metadataPath) {
+				rewrites++;
+				if (target === "rewrite") throw new Error("private rename failure");
+			}
+			return rename(from, to);
+		});
+		syncBuiltinESMExports();
+		t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
 		const backendName = `fake-bg-runner-artifact-${target}-${process.pid}`;
 		const dispose = registerExecutionBackend(makeBackend(backendName, binDir, requests, hosts, lifecycle));
 		const savedPath = process.env.PATH;
@@ -874,10 +885,21 @@ test("runSingleStep retains external leaves when artifact writes or finish fail"
 				assert.ok(!result.output.includes("Output saved to:"));
 			}
 			assert.ok(result.error, "artifact write failure must produce a controlled failed result");
-			assert.equal(result.executionSurface?.retained, true);
+			if (target === "output" || target === "metadata") assert.equal(rewrites, 0);
+			else {
+				assert.equal(rewrites, 1);
+				const metadata = JSON.parse(fs.readFileSync(artifactPaths.metadataPath, "utf8"));
+				assert.equal(metadata.exitCode, target === "rewrite" ? 0 : 1);
+				assert.deepEqual(metadata.executionSurface, target === "rewrite" ? { handle: result.executionSurface.handle } : result.executionSurface);
+			}
+			if (target === "rewrite") {
+				assert.equal(result.error, "External execution output persistence failed");
+				assert.equal(fs.readdirSync(artifactsDir).some(file => file.endsWith(".tmp")), false);
+			}
+			assert.equal(result.executionSurface?.retained, target !== "rewrite");
 			assert.equal(result.executionSurface?.handle.backend, backendName);
 			assert.equal(lifecycle.releases, 1);
-			assert.equal(lifecycle.closes, target === "finish-failure" ? 1 : 0);
+			assert.equal(lifecycle.closes, target === "finish-failure" || target === "rewrite" ? 1 : 0);
 			assert.equal(requests.length, 1);
 			assert.equal(fixtureInvocationCount(argsPath), 1, "must not fall back to native execution");
 		} finally {
@@ -946,7 +968,8 @@ for (const mode of ["sequential", "static", "dynamic", "user-abort", "launch", "
 		const configPath = path.join(tempDir, "config.json");
 		const runnerPath = path.resolve("src/runs/background/subagent-runner.ts");
 		const backendName = `mixed-${mode}`;
-		fs.writeFileSync(configPath, JSON.stringify({ id: backendName, steps, resultPath, cwd: tempDir, placeholder: "{previous}", asyncDir: tempDir, sessionDir: path.join(tempDir, "sessions"), runtime: fixtureRuntime(tempDir), executionBackends: { protocolVersion: 1, registrations: [], userPreference: backendName } }));
+		const artifactsDir = path.join(tempDir, "artifacts");
+		fs.writeFileSync(configPath, JSON.stringify({ id: backendName, steps, resultPath, artifactsDir, cwd: tempDir, placeholder: "{previous}", asyncDir: tempDir, sessionDir: path.join(tempDir, "sessions"), runtime: fixtureRuntime(tempDir), executionBackends: { protocolVersion: 1, registrations: [], userPreference: backendName } }));
 		const entryPath = path.join(tempDir, "runner.mjs");
 		fs.writeFileSync(entryPath, `import assert from "node:assert/strict"; import fs from "node:fs"; import path from "node:path"; import { spawn } from "node:child_process"; import { once } from "node:events"; import { syncBuiltinESMExports } from "node:module";
 import { registerExecutionBackend } from ${JSON.stringify(pathToFileURL(path.resolve("src/execution-backend/registry.ts")).href)};
@@ -992,6 +1015,14 @@ await import(${JSON.stringify(pathToFileURL(runnerPath).href)});
 			assert.equal(code, 0, stderr);
 			const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
 			const status = JSON.parse(fs.readFileSync(path.join(tempDir, "status.json"), "utf8"));
+			if (mode === "launch") {
+				assert.equal(fs.existsSync(getArtifactPaths(artifactsDir, backendName, "worker").metadataPath), false);
+			} else for (const child of result.results) {
+				if (child.skipped) continue;
+				const metadata = JSON.parse(fs.readFileSync(child.artifactPaths.metadataPath, "utf8"));
+				assert.equal(metadata.exitCode, failure ? 1 : 0);
+				assert.deepEqual(metadata.executionSurface, child.executionSurface);
+			}
 			if (failure) {
 				const [leaf] = status.steps;
 				assert.equal(leaf.status, "failed");
