@@ -1,5 +1,6 @@
 # Resolve the Pi installation for SDK-hosted sessions (#22)
 
+> **Superseded by:** [doc/specs/2026-12-21-gh-95-compiled-standalone-pi-executables.md](./2026-12-21-gh-95-compiled-standalone-pi-executables.md) - Capture order, Edge cases (Bun single-file Pi binary)
 **Goal:** `capturePiRuntime` identifies the running Pi installation when `process.argv[1]` is not Pi's CLI, so subagents start from SDK-hosted sessions (Pi Web, standalone SDK hosts) on the same installation the host loaded, while the CLI-launched path shipped by #19 stays byte-for-byte unchanged.
 **Amend-grant:** every later spec amendment in this flow (corrected facts, paths, verification lines, and scope, acceptance-criteria, or public-contract edits alike) applies without asking; only a redraw (changed problem statement, component added, removed, or re-bounded) still stops for you, and the grant never stands in for a spec approval.
 **Ticket:** jjuraszek/pi-cohort#22
