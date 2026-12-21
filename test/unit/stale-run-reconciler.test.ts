@@ -20,6 +20,11 @@ function errno(code: string): NodeJS.ErrnoException {
 	return error;
 }
 
+const handle = {
+	protocolVersion: 1, backend: "fixture", surface: { kind: "fixture", id: "one" },
+	display: { label: "worker", hint: "durable" }, data: null,
+};
+
 describe("async stale-run reconciliation", () => {
 	for (const withResult of [false, true]) it(`leaves queued startup unresolved (${withResult ? "with" : "without"} result)`, () => {
 		const root = tempRoot("pi-queued-reconcile-");
@@ -82,7 +87,7 @@ describe("async stale-run reconciliation", () => {
 				runtime: { nodeExecPath: "/origin/node", piEntryPath: "/origin/pi/cli.js", piPackageRoot: "/origin/pi" },
 				sessionFile: path.join(root, "session.jsonl"),
 				sessionDir: root,
-				steps: [{ agent: "scout", status: "running", startedAt: 1000 }],
+				steps: [{ agent: "scout", status: "running", startedAt: 1000, executionSurface: { handle } }],
 			});
 
 			const result = reconcileAsyncRun(asyncDir, {
@@ -99,6 +104,7 @@ describe("async stale-run reconciliation", () => {
 			assert.equal(status.sessionId, "session-current");
 			assert.equal(Object.hasOwn(status, "error"), false);
 			assert.equal(status.steps[0].status, "failed");
+			assert.deepEqual(status.steps[0].executionSurface, { handle });
 			assert.match(status.steps[0].error, /process 12345 exited or disappeared/);
 			const resultJson = JSON.parse(fs.readFileSync(path.join(resultsDir, "run-dead.json"), "utf-8"));
 			assert.deepEqual(resultJson.runtime, status.runtime);
@@ -141,7 +147,7 @@ describe("async stale-run reconciliation", () => {
 				state: "failed",
 				results: [
 					{ agent: "scout", success: true, sessionFile: scoutSession, model: "fast" },
-					{ agent: "worker", success: false, error: "boom", sessionFile: workerSession, model: "careful" },
+					{ agent: "worker", success: false, error: "boom", sessionFile: workerSession, model: "careful", executionSurface: { handle, retained: true } },
 				],
 			}, null, 2), "utf-8");
 
@@ -162,6 +168,54 @@ describe("async stale-run reconciliation", () => {
 			assert.equal(result.status?.steps?.[1]?.error, "boom");
 			assert.equal(result.status?.steps?.[1]?.model, "careful");
 			assert.equal(result.status?.steps?.[1]?.sessionFile, workerSession);
+			assert.deepEqual(result.status?.steps?.[1]?.executionSurface, { handle, retained: true });
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	for (const match of ["by id", "missing", "duplicate", "legacy"] as const) it(`repairs surfaces after an empty dynamic group (${match})`, () => {
+		const root = tempRoot("pi-stale-surface-");
+		try {
+			const nativeId = match === "legacy" ? undefined : "native";
+			const externalId = match === "legacy" ? undefined : "external";
+			writeStatus(root, {
+				runId: "shifted", mode: "chain", state: "running", startedAt: 1000,
+				steps: [
+					{ agent: "expand:worker", status: "complete" },
+					{ agent: "worker", id: nativeId, status: "running", backend: "native" },
+					{ agent: "worker", id: externalId, status: "running", backend: "external", executionSurface: { handle } },
+				],
+			});
+			const settled = { handle, retained: false };
+			const child = { agent: "worker", id: match === "missing" ? "other" : externalId, success: true, executionSurface: settled };
+			fs.writeFileSync(path.join(root, "shifted.json"), JSON.stringify({
+				success: true, results: [
+					{ agent: "worker", id: nativeId, success: true }, child,
+					...(match === "duplicate" ? [{ ...child, executionSurface: { handle, retained: true } }] : []),
+				],
+			}));
+			reconcileAsyncRun(root, { resultsDir: root });
+			const { steps } = JSON.parse(fs.readFileSync(path.join(root, "status.json"), "utf8"));
+			assert.equal("executionSurface" in steps[1], false);
+			assert.deepEqual(steps[2].executionSurface, match === "by id" ? settled : { handle });
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not replace a live handle with a different legacy agent's result", () => {
+		const root = tempRoot("pi-stale-legacy-");
+		try {
+			writeStatus(root, {
+				runId: "legacy", mode: "single", state: "running", startedAt: 1000,
+				steps: [{ agent: "worker", status: "running", executionSurface: { handle } }],
+			});
+			fs.writeFileSync(path.join(root, "legacy.json"), JSON.stringify({
+				success: true, results: [{ agent: "scout", executionSurface: { handle, retained: false } }],
+			}));
+			const result = reconcileAsyncRun(root, { resultsDir: root });
+			assert.deepEqual(result.status?.steps?.[0].executionSurface, { handle });
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

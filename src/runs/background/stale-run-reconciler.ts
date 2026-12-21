@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
-import { RESULTS_DIR, type AsyncParallelGroupStatus, type AsyncStatus, type NestedRunSummary, type SubagentRunMode } from "../../shared/types.ts";
+import { RESULTS_DIR, type AsyncParallelGroupStatus, type AsyncStatus, type ExecutionSurfaceResult, type NestedRunSummary, type SubagentRunMode } from "../../shared/types.ts";
 import { normalizeParallelGroups } from "./parallel-groups.ts";
 import { nestedSummaryFromAsyncStatus, projectNestedEvents, resolveNestedAsyncDir, writeNestedEvent, type NestedRoute } from "../shared/nested-events.ts";
 
@@ -74,7 +74,9 @@ function readStatusFile(asyncDir: string): AsyncStatus | null {
 }
 
 interface ResultChildOutcome {
+	id?: string;
 	agent?: string;
+	executionSurface?: ExecutionSurfaceResult;
 	success?: boolean;
 	error?: string;
 	sessionFile?: string;
@@ -110,10 +112,24 @@ function childState(overallState: ResultRepairData["state"], child: ResultChildO
 function terminalStatusFromResult(status: AsyncStatus, resultPath: string, now: number): AsyncStatus | undefined {
 	const repair = readResultRepairData(resultPath);
 	if (!repair) return undefined;
-	const steps = (status.steps ?? []).map((step, index) => {
+	const statusSteps = status.steps ?? [];
+	const results = repair.results ?? [];
+	// Empty dynamic groups leave a status placeholder but no child result.
+	const alignedLegacy = results.length === statusSteps.length && statusSteps.every((step, index) => {
+		const child = results[index];
+		return !step.id && !child.id && (step.agent === child.agent || (results.length === 1 && !child.agent));
+	});
+	const surfacesById = new Map<string, ExecutionSurfaceResult | undefined>();
+	for (const result of results) {
+		if (result.id) surfacesById.set(result.id, surfacesById.has(result.id) ? undefined : result.executionSurface);
+	}
+	const steps = statusSteps.map((step, index) => {
 		if (step.status !== "running" && step.status !== "pending") return step;
-		const child = repair.results?.[index];
+		const child = results[index];
 		const state = childState(repair.state, child);
+		const surface = alignedLegacy ? child.executionSurface : surfacesById.get(step.id);
+		const matched = surface && step.backend !== "native" && !statusSteps.some((other, i) =>
+			i !== index && (alignedLegacy ? other.agent === step.agent : other.id === step.id));
 		return {
 			...step,
 			status: state === "complete" ? "complete" as const : state,
@@ -125,6 +141,7 @@ function terminalStatusFromResult(status: AsyncStatus, resultPath: string, now: 
 			model: step.model ?? child?.model,
 			attemptedModels: step.attemptedModels ?? child?.attemptedModels,
 			modelAttempts: step.modelAttempts ?? child?.modelAttempts,
+			executionSurface: matched ? surface : step.executionSurface,
 		};
 	});
 	return {

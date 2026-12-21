@@ -919,8 +919,9 @@ test("accepted interruption repeats retained finish without more cleanup", unixO
 	}
 });
 
-for (const mode of ["sequential", "static", "dynamic", "user-abort"] as const) {
-	test(`runner persists mixed completed and warning-paused children for ${mode}`, unixOnly, async () => {
+for (const mode of ["sequential", "static", "dynamic", "user-abort", "launch", "publish", "finish"] as const) {
+	const failure = mode === "launch" || mode === "publish" || mode === "finish";
+	test(failure ? `runner persists surface disposition after ${mode} failure` : `runner persists mixed completed and warning-paused children for ${mode}`, unixOnly, async () => {
 		const tempDir = createTempDir("bg-runner-mixed-");
 		const binDir = path.join(tempDir, "bin");
 		fs.mkdirSync(binDir);
@@ -937,7 +938,7 @@ for (const mode of ["sequential", "static", "dynamic", "user-abort"] as const) {
 		}
 		fs.writeFileSync(path.join(binDir, "pi"), script, { mode: 0o755 });
 		const step = (task: string) => ({ agent: "worker", task, completionGuard: false, inheritProjectContext: false, inheritSkills: false, modelCandidates: ["first", "second"] });
-		const steps = mode === "user-abort" ? [step("running tool"), step("unreachable")] : mode === "sequential"
+		const steps = failure ? [step("complete")] : mode === "user-abort" ? [step("running tool"), step("unreachable")] : mode === "sequential"
 			? [step("complete"), { parallel: [step("pause-one"), step("pause-two")], concurrency: 2, failFast: true }, step("unreachable")]
 			: mode === "static" ? [{ parallel: [step("complete"), step("pause-one"), step("pause-two")], concurrency: 3, failFast: true }]
 			: [{ ...step("produce"), outputName: "items", structuredOutputSchema: { type: "object" } }, { expand: { from: { output: "items", path: "/items" }, item: "target", maxItems: 3 }, parallel: step("{target}"), collect: { as: "collected" }, concurrency: 3, failFast: true }];
@@ -951,14 +952,22 @@ for (const mode of ["sequential", "static", "dynamic", "user-abort"] as const) {
 import { registerExecutionBackend } from ${JSON.stringify(pathToFileURL(path.resolve("src/execution-backend/registry.ts")).href)};
 ${cleanupHosts.toString()}
 ${makeBackend.toString()}
-const hosts = [], requests = [], lifecycle = { releases: 0, closes: 0, suppressExitEvidence: ${mode !== "user-abort"} };
+const hosts = [], requests = [], lifecycle = {
+ releases: 0, closes: 0, suppressExitEvidence: ${!failure && mode !== "user-abort"},
+ launchError: ${mode === "launch"} && "launch failed", releaseError: ${mode === "finish"} && "release failed",
+ onClose: reason => fs.appendFileSync("close.log", reason + "\\n"),
+};
 ${mode === "user-abort" ? 'const interruptTimer = setInterval(() => { if (fs.existsSync("abort-ready")) { clearInterval(interruptTimer); fs.writeFileSync("interrupt-request-" + JSON.parse(fs.readFileSync("status.json", "utf8")).runId + ".json", JSON.stringify({ targetId: JSON.parse(fs.readFileSync("status.json", "utf8")).runId, requestedAt: Date.now() })); process.kill(process.pid, "SIGUSR2"); } }, 10);' : ''}
 registerExecutionBackend(makeBackend(${JSON.stringify(backendName)}, "", requests, hosts, lifecycle));
 const rename = fs.renameSync;
-let checkedPause = false;
+let checkedPause = false, failPublish = ${mode === "publish"};
 fs.renameSync = (from, to) => {
  if (to === ${JSON.stringify(path.join(tempDir, "status.json"))}) {
   const status = JSON.parse(fs.readFileSync(from, "utf8"));
+  if (failPublish && status.steps[0].executionSurface) {
+   failPublish = false;
+   throw new Error("status write failed");
+  }
   if (!checkedPause && status.state === "paused") {
    checkedPause = true;
    for (const host of hosts) assert.ok(host.exitCode !== null || host.signalCode !== null, "every host exits before paused publication");
@@ -983,6 +992,21 @@ await import(${JSON.stringify(pathToFileURL(runnerPath).href)});
 			assert.equal(code, 0, stderr);
 			const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
 			const status = JSON.parse(fs.readFileSync(path.join(tempDir, "status.json"), "utf8"));
+			if (failure) {
+				const [leaf] = status.steps;
+				assert.equal(leaf.status, "failed");
+				assert.equal(leaf.exitCode, 1);
+				assert.deepEqual(leaf.executionSurface, result.results[0].executionSurface);
+				if (mode === "launch") {
+					assert.equal(leaf.error, "External execution startup failed");
+					assert.equal("executionSurface" in leaf, false);
+				} else {
+					assert.equal(leaf.error, mode === "finish" ? "External execution finish failed" : "External execution attempt failed");
+					assert.equal(leaf.executionSurface.retained, mode === "finish");
+					assert.equal(fs.readFileSync(path.join(tempDir, "close.log"), "utf8"), mode === "finish" ? "delivered\n" : "explicit_cleanup\n");
+				}
+				return;
+			}
 			assert.equal(result.state, "paused", JSON.stringify(result));
 			assert.equal(result.exitCode, 0);
 			assert.equal(status.state, "paused");
@@ -1000,6 +1024,7 @@ await import(${JSON.stringify(pathToFileURL(runnerPath).href)});
 				assert.equal(paused.modelAttempts.length, 1);
 				assert.equal(paused.modelAttempts[0].success, true);
 				assert.equal(status.steps[pausedIndex].status, "paused");
+				assert.deepEqual(status.steps[pausedIndex].executionSurface, paused.executionSurface);
 				assert.equal(status.steps[pausedIndex].interrupted, undefined);
 				assert.equal(status.steps[pausedIndex].error, paused.error);
 			}

@@ -245,6 +245,8 @@ describe("detached external orchestration through serialized runner config", () 
 			assert.match(result.results[0]?.output ?? "", /reply:SINGLE/);
 			assert.equal(fs.readFileSync(path.join(fixture.asyncDir, "output-0.log"), "utf8"), result.results[0]?.output);
 			assert.equal(result.results[0]?.executionSurface?.handle?.metadata?.fixture, "detached-package");
+			assert.equal(result.results[0].executionSurface.retained, false);
+			assert.deepEqual(fixture.status().steps[0].executionSurface, result.results[0].executionSurface);
 			assertOwnerLifecycle(fixture.trace(), 1, 1, 1);
 			assert.equal(fixture.trace().filter(event => event.type === "attempt-start").length, 1);
 		});
@@ -314,6 +316,10 @@ describe("detached external orchestration through serialized runner config", () 
 		assert.equal(result.results.length, 2);
 		assert.match(result.results[0]?.output ?? "", /reply:PARALLEL left/);
 		assert.match(result.results[1]?.output ?? "", /reply:PARALLEL right/);
+		const { steps } = fixture.status();
+		assert.equal("executionSurface" in steps[0], false);
+		assert.equal(result.results[1].executionSurface?.retained, false);
+		assert.deepEqual(steps[1].executionSurface, result.results[1].executionSurface);
 		const trace = fixture.trace();
 		assertOwnerLifecycle(trace, 1, 1, 1);
 		const externalStart = trace.find(event => event.type === "attempt-start");
@@ -354,6 +360,7 @@ describe("detached external orchestration through serialized runner config", () 
 		assert.equal(result.success, true);
 		assert.equal(result.results.length, 3);
 		assert.deepEqual(liveReviews.map(step => step.executionSurface), result.results.slice(1).map(child => ({ handle: child.executionSurface!.handle })));
+		assert.deepEqual(fixture.status().steps.slice(1).map(step => step.executionSurface), liveReviews.map(step => ({ ...step.executionSurface, retained: false })));
 		// The runner serializes each leaf with the fuller DynamicLeafResult shape.
 		const reviews = result.outputs?.reviews?.structured as Array<Record<string, unknown>>;
 		assert.deepEqual(reviews?.map(r => ({ item: r["item"], key: r["key"], structured: r["structured"] })), [
@@ -605,6 +612,7 @@ describe("detached external orchestration through serialized runner config", () 
 		assert.equal(result.results[0]?.acceptance?.reviewResult?.status, "needs-parent-decision");
 		assert.equal(result.results[0]?.executionSurface?.retained, true);
 		assert.equal(result.results[0]?.executionSurface?.handle?.metadata?.fixture, "detached-package");
+		assert.deepEqual(fixture.status().steps[0].executionSurface, result.results[0].executionSurface);
 		assert.equal(fixture.status().steps[0]?.acceptance?.status, "rejected");
 		assert.equal(fixture.status().steps[0].task, "ACCEPTANCE-REJECT");
 		assertOwnerLifecycle(fixture.trace(), 1, 0, 1);
