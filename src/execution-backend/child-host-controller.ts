@@ -6,15 +6,15 @@ import { fileURLToPath } from "node:url";
 import { ChildHostFrameDecoder, encodeChildHostMessage, type ChildHostMessage } from "./child-host-protocol.ts";
 import { PI_COHORT_CHILD_HOST_CONFIG } from "./child-host-runtime.ts";
 import { backendOptions, type ChildSettings } from "../runs/shared/child-settings.ts";
-import { ensureJitiCliPath } from "../runs/shared/jiti-cli.ts";
+import { getHelperScriptCommand } from "../runs/shared/jiti-cli.ts";
 import type { ExecutionBackend, ExecutionBackendEvent, ExecutionBackendLease } from "./types.ts";
-import { getPiSpawnCommand, PiRuntimeLaunchError, type PiRuntimeIdentity } from "../runs/shared/pi-spawn.ts";
+import { formatPiRuntimeTarget, PiRuntimeLaunchError, type PiRuntimeIdentity } from "../runs/shared/pi-spawn.ts";
 
 export interface ChildHostAttempt { readonly attemptId: string; readonly command: string; readonly args: readonly string[]; readonly cwd: string; readonly environment: Readonly<Record<string, string>>; }
 export interface ChildHostExit { readonly status: number | null; readonly signal: string | null; }
 export interface ChildHostController { readonly lease: ExecutionBackendLease; readonly ready: Promise<void>; readonly hostExit: Promise<ChildHostExit>; beginTeardown(): void; dispose(): void; startAttempt(attempt: ChildHostAttempt): Promise<ChildHostExit>; shutdown(): Promise<void>; releaseObserver(): Promise<void>; }
 export interface ChildHostControllerOptions { readonly runtime: PiRuntimeIdentity; readonly backend: ExecutionBackend; readonly runId: string; readonly childId: string; readonly cwd: string; readonly title?: string; readonly settings?: ChildSettings; readonly signal: AbortSignal; }
-export interface ChildHostControllerDependencies { readonly fs?: typeof fs; readonly ensureJiti?: (root: string) => string | undefined; readonly childHostCommand?: () => { command: string; args: readonly string[] }; readonly platform?: NodeJS.Platform; readonly createServer?: typeof net.createServer; }
+export interface ChildHostControllerDependencies { readonly fs?: typeof fs; readonly ensureJiti?: (root: string) => string | undefined; readonly childHostCommand?: () => { command: string; args: readonly string[]; env?: Readonly<Record<string, string>> }; readonly platform?: NodeJS.Platform; readonly createServer?: typeof net.createServer; }
 
 export class ChildHostLeaseError extends Error {
 	readonly kind: "exited" | "surface_closed" | "backend_disconnected";
@@ -45,12 +45,6 @@ export class ChildHostAttemptDispatchError extends Error {
 }
 
 const HOST_ENVIRONMENT_KEYS = ["PATH", "HOME", "TMPDIR", "SystemRoot"] as const;
-function childHostCommand(runtime: PiRuntimeIdentity, ensureJiti: (root: string) => string | undefined): { command: string; args: readonly string[] } {
-	getPiSpawnCommand([], runtime);
-	const jiti = ensureJiti(runtime.piPackageRoot);
-	if (!jiti) throw new PiRuntimeLaunchError(`jiti for selected Pi installation ${runtime.piPackageRoot} could not be found`);
-	return { command: runtime.nodeExecPath, args: [jiti, path.resolve(path.dirname(fileURLToPath(import.meta.url)), "child-host-runtime.ts")] };
-}
 function disconnected(phase: string): Error { return new Error(`child host disconnected ${phase}`); }
 function aborted(): Error { return new Error("child host launch aborted"); }
 
@@ -133,7 +127,7 @@ export async function createChildHostController(options: ChildHostControllerOpti
 					}
 					if (message.kind === "attempt_started" && active?.attemptId === message.attemptId && !active.started) { active.started = true; continue; }
 					if (message.kind === "attempt_spawn_error" && active?.attemptId === message.attemptId) {
-						const pending = active; active = undefined; pending.reject(new PiRuntimeLaunchError(`child host attempt spawn error for ${options.runtime.nodeExecPath} ${options.runtime.piEntryPath}`)); continue;
+						const pending = active; active = undefined; pending.reject(new PiRuntimeLaunchError(`child host attempt spawn error for ${formatPiRuntimeTarget(options.runtime)}`)); continue;
 					}
 					if (message.kind === "attempt_exited" && active?.attemptId === message.attemptId && active.started) {
 						const pending = active; active = undefined; pending.resolve({ status: message.status, signal: message.signal }); continue;
@@ -154,14 +148,15 @@ export async function createChildHostController(options: ChildHostControllerOpti
 		if (options.signal.aborted) throw aborted();
 		const environment: Record<string, string> = { [PI_COHORT_CHILD_HOST_CONFIG]: configPath };
 		for (const key of HOST_ENVIRONMENT_KEYS) if (process.env[key]) environment[key] = process.env[key]!;
-		const host = dependencies.childHostCommand?.() ?? childHostCommand(options.runtime, dependencies.ensureJiti ?? ensureJitiCliPath);
+		const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "child-host-runtime.ts");
+		const host = dependencies.childHostCommand?.() ?? getHelperScriptCommand(script, [], options.runtime, { ensureJiti: dependencies.ensureJiti });
 		const launchOptions = backendOptions(options.settings, options.backend.name);
 		const awareness = { ...(options.title === undefined ? {} : { title: options.title }), ...(launchOptions === undefined ? {} : { options: launchOptions }) };
 		const lease = await options.backend.launch({
 			command: host.command,
 			args: host.args,
 			cwd: options.cwd,
-			environment,
+			environment: { ...environment, ...host.env },
 			runId: options.runId,
 			childId: options.childId,
 			signal: launchAborter.signal,

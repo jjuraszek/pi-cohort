@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createChildHostController } from "../../src/execution-backend/child-host-controller.ts";
+import { createConformanceBackend } from "../../src/execution-backend/testkit.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
 import { capturePiRuntime } from "../../src/runs/shared/pi-spawn.ts";
 import { RESULTS_DIR } from "../../src/shared/types.ts";
@@ -98,6 +101,32 @@ for (const async of [false, true]) {
 		assert.equal(host.decoy.callCount(), 0);
 	});
 }
+
+test("compiled external host runs the child as Pi without Node on PATH", { skip: process.platform === "win32", timeout: 15_000 }, async t => {
+	const { cwd, execPath, decoy } = compiledHost(t);
+	process.env.PATH = process.env.PATH!.split(path.delimiter)[0];
+	const backend = createConformanceBackend();
+	const controller = await createChildHostController({
+		runtime: { kind: "bun-binary", execPath }, backend, runId: "run", childId: "child", cwd, signal: AbortSignal.timeout(5_000),
+	});
+	try {
+		const { command, args, environment } = backend.state.lastRequest!;
+		const host = childProcess.spawn(command, args, { cwd, env: environment, stdio: "ignore", timeout: 10_000 });
+		const exit = once(host, "exit");
+		await controller.ready;
+		const result = await controller.startAttempt({
+			attemptId: "attempt", command: execPath, args: ["--no-session"], cwd, environment: { PATH: environment.PATH, BUN_BE_BUN: "1" },
+		});
+		assert.deepEqual(result, { status: 0, signal: null });
+		assert.equal(fs.readdirSync(cwd).filter(name => name.startsWith("call-")).length, 1);
+		assert.equal(decoy.callCount(), 0);
+		await controller.shutdown();
+		assert.deepEqual(await exit, [0, null]);
+	} finally {
+		controller.dispose();
+		await controller.releaseObserver();
+	}
+});
 
 async function completedBackground(start, resultsDir = RESULTS_DIR, timeout = 15_000) {
 	assert.ok(start.details?.asyncId, start.content[0].text);
