@@ -3,9 +3,9 @@
 base: 09d9247d89b31bcd856779202d90bef4c8695bfc
 verification: env -u PI_CODING_AGENT_DIR npm run test:all
 checks: commands
-iterations: 7
+iterations: 8
 allowance: 10
-returned: 6 | home | 2b72671b4f7b29c33cacf3fdef863adaaf033014
+returned: 7 | home | 475d144e86e2a21181b83d310fde55224c601e97
 
 | row | status | attempts | evidence |
 |---|---|---|---|
@@ -15,7 +15,7 @@ returned: 6 | home | 2b72671b4f7b29c33cacf3fdef863adaaf033014
 | 4 | done | 1 | timeout -k 30 90 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/execution-child-host-controller.test.ts test/integration/compiled-pi-host.test.ts test/integration/execution-child-host.test.ts; 62 passed, 0 failed, 5 opt-in skipped; simulated compiled external host completed a Pi attempt without Node on PATH or a jiti lookup |
 | 5 | done | 1 | timeout -k 30 180 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/subagent-runner-compiled.test.ts test/unit/pi-spawn-install-root.test.ts test/integration/compiled-pi-host.test.ts test/integration/async-execution.test.ts; 188 passed, 0 failed, 7 opt-in skipped; PI_COHORT_LIVE=1 share exported local HTML on pi and pi-bolt separately with gh unavailable and no gist published; pi-bolt used PATH=/usr/bin:/bin without node |
 | 6 | done | 1 | timeout -k 30 90 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/doctor.test.ts test/integration/doctor-executor.test.ts test/integration/compiled-pi-host.test.ts; 16 passed, 0 failed, 9 opt-in skipped; PI_COHORT_LIVE=1 doctor passed separately on pi and pi-bolt with async support available and no capture failure; pi-bolt used PATH=/usr/bin:/bin without node |
-| 7 | open | 0 | |
+| 7 | done | 1 | timeout -k 30 90 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/package-manifest.test.ts test/unit/structured-output.test.ts test/unit/pi-spawn-install-root.test.ts test/unit/dynamic-fanout.test.ts test/unit/execution-backend-reload.test.ts test/integration/compiled-pi-host.test.ts; 88 passed, 0 failed, 11 opt-in skipped; PI_COHORT_LIVE=1 packed installs on pi and pi-bolt separately registered subagent without host-package warnings and reloaded a backend; pi-bolt validated email outside Pi with PATH=/usr/bin:/bin without node or typebox on disk |
 | 8 | done | 0 | timeout -k 30 180 env -u PI_CODING_AGENT_DIR node --import ./test/support/isolate-test-env.mjs --import ./test/support/register-loader.mjs --test test/unit/async-resume.test.ts test/integration/runtime-inheritance.test.ts test/integration/runtime-sdk-host.test.ts; 51 passed, 0 failed; CLI and SDK kept the parent installation and rejected missing runtime files |
 | 9 | open | 0 | timeout -k 30 10 python3 -c 'assert (lambda doc: "Single-file Pi binaries and hosts" not in doc and all(term in doc for term in ("Pi-Bolt", "BUN_BE_BUN=1", "settings.npmCommand", "manifest-less", "PATH", "Node", "CLI", "SDK")))(open("README.md").read())'; README still declares single-file Pi binaries unsupported |
 
@@ -28,3 +28,4 @@ row 3 done | Both live hosts completed background runs and resumed with matching
 row 4 done | External child hosts launch the pinned compiled executable without jiti and strip BUN_BE_BUN before starting Pi attempts. | Reuse the compiled external host test in compiled-pi-host.test.ts to check backend launches without Node on PATH.
 row 5 done | The detached runner migrates legacy fork history without the Pi SDK and exported local HTML through both pinned live hosts without publishing. | Extend the detached import guard in pi-spawn-install-root.test.ts to reject typebox when structured-output.ts switches validators.
 row 6 done | Doctor shows the captured runtime and available async support on both live hosts, including Pi-Bolt without Node on PATH. | Reuse the live doctor assertions in compiled-pi-host.test.ts to check runtime capture in a packed installation.
+row 7 done | Packed installs registered subagent and reloaded a backend on both live hosts, including Pi-Bolt without Node, using Ajv for detached validation. | Reuse the packed install test in compiled-pi-host.test.ts to check dependency resolution outside Pi's extension loader.

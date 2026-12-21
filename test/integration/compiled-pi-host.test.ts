@@ -5,11 +5,12 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createChildHostController } from "../../src/execution-backend/child-host-controller.ts";
 import { createConformanceBackend } from "../../src/execution-backend/testkit.ts";
 import { spawnRunner } from "../../src/runs/background/async-execution.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
+import { ensureJitiCliPath } from "../../src/runs/shared/jiti-cli.ts";
 import { capturePiRuntime } from "../../src/runs/shared/pi-spawn.ts";
 import { RESULTS_DIR } from "../../src/shared/types.ts";
 import { createEventBus, createMockPi, createTempDir, makeAgent, makeMinimalCtx, removeTempDir } from "../support/helpers.ts";
@@ -276,7 +277,7 @@ export default function (pi) {
 		assert.ok(run.status === 0 && fs.existsSync(resultFile), String(run.error ?? (run.stderr + run.stdout)));
 		return JSON.parse(fs.readFileSync(resultFile, "utf8"));
 	}
-	return { cwd, dispatch, executable, root };
+	return { cwd, dispatch, executable, root, env, agentDir };
 }
 
 test("live pi-bolt rejects dispatch after renaming a disposable executable", { skip: !live }, t => {
@@ -288,6 +289,53 @@ test("live pi-bolt rejects dispatch after renaming a disposable executable", { s
 });
 
 for (const name of ["pi", "pi-bolt"] as const) {
+	test(`live ${name} packed install registers subagent and reloads a backend`, { skip: !live, timeout: 180_000 }, t => {
+		const { cwd, executable, root, env, agentDir } = liveHost(t, name);
+		const filename = childProcess.execFileSync("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", root], {
+			cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8", timeout: 20_000,
+		}).trim();
+		function run(command: string, args: string[], extraEnv = {}) {
+			const result = childProcess.spawnSync(command, args, { cwd, env: { ...env, ...extraEnv }, encoding: "utf8", timeout: 50_000 });
+			assert.equal(result.status, 0, String(result.error ?? (result.stderr + result.stdout)));
+			assert.doesNotMatch(result.stderr + result.stdout, /Host-provided extension packages/i);
+			return result.stdout;
+		}
+		run(executable, ["install", `npm:pi-cohort@file:${path.join(root, filename)}`]);
+		const modules = path.join(agentDir, "npm", "node_modules");
+		const installed = path.join(modules, "pi-cohort");
+		assert.equal(fs.existsSync(path.join(modules, "typebox")), false);
+		const driver = path.join(root, "inspect.ts");
+		fs.writeFileSync(driver, `import fs from "node:fs";
+export default function (pi) {
+	pi.on("session_start", (_, ctx) => {
+		const tool = pi.getAllTools().find(tool => tool.name === "subagent");
+		fs.writeFileSync("session.json", JSON.stringify({ extension: tool?.sourceInfo.path, execPath: process.execPath }));
+		ctx.shutdown();
+	});
+}`);
+		run(executable, ["--mode", "rpc", "-e", driver]);
+		const session = JSON.parse(fs.readFileSync(path.join(cwd, "session.json"), "utf8"));
+		assert.equal(session.extension, path.join(installed, "src/extension/index.ts"));
+
+		// Probe outside Pi's module loader so its virtual peers cannot hide a missing dependency.
+		const probe = path.join(root, "reload.ts");
+		const backend = createConformanceBackend();
+		fs.writeFileSync(probe, `import { reloadExecutionBackend } from ${JSON.stringify(path.join(installed, "src/execution-backend/reload.ts"))};
+import { validateStructuredOutputValue } from ${JSON.stringify(path.join(installed, "src/runs/shared/structured-output.ts"))};
+async function main() {
+	const backend = await reloadExecutionBackend(${JSON.stringify(backend.name)}, ${JSON.stringify({
+			protocolVersion: backend.protocolVersion, packageJsonUrl: pathToFileURL(path.join(installed, "package.json")).href,
+			publicSubpath: "./execution-backend-testkit", factoryExport: "createConformanceBackend",
+		})});
+	console.log((await backend.detect()).available, validateStructuredOutputValue({ format: "email" }, "bad").status);
+}
+main();`);
+		const jiti = ensureJitiCliPath(installed);
+		assert.ok(jiti);
+		const output = name === "pi-bolt" ? run(session.execPath, [probe], { BUN_BE_BUN: "1" }) : run(session.execPath, [jiti, probe]);
+		assert.equal(output.trim(), "true invalid");
+	});
+
 	test(`live ${name} doctor reports the captured runtime`, { skip: !live }, t => {
 		const { dispatch, executable } = liveHost(t, name);
 		const report = dispatch({ action: "doctor" }).content[0].text;

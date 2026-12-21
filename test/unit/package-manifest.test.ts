@@ -77,6 +77,20 @@ test("the Pi floor, compiled-against devDependencies, and lockfile agree on 1.5.
 	}
 });
 
+test("both hosts install the detached validator and backend loader from the locked dependencies", () => {
+	const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
+	const { packages } = JSON.parse(fs.readFileSync(path.join(projectRoot, "package-lock.json"), "utf8"));
+	assert.deepEqual(manifest.engines, { node: ">=20", bun: ">=1.4.3" });
+	assert.deepEqual(packages[""].engines, manifest.engines);
+	assert.deepEqual(packages[""].dependencies, manifest.dependencies);
+	assert.deepEqual(packages[""].peerDependenciesMeta, manifest.peerDependenciesMeta);
+	for (const [name, range] of Object.entries({ ajv: "^8.17.1", "ajv-formats": "^3.0.1", "ajv-draft-04": "^1.0.0", jiti: "^2.7.0" })) {
+		assert.equal(manifest.dependencies[name], range);
+		assert.ok(packages[`node_modules/${name}`].version);
+		assert.ok(!packages[`node_modules/${name}`].dev);
+	}
+});
+
 test("typebox is a host-provided peer, never a runtime dependency", () => {
 	const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf-8"));
 	assert.equal(packageJson.peerDependencies?.typebox, "*");

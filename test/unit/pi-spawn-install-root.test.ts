@@ -121,7 +121,7 @@ it("falls back when argv[1] is missing and still throws without installRoot", (t
 	assert.throws(() => spawn.capturePiRuntime({ execPath: process.execPath, argv1: missing }), spawn.PiRuntimeLaunchError);
 });
 
-it("keeps static and dynamic Pi runtime imports out of the detached runner", () => {
+it("keeps Pi runtime and typebox imports out of the detached runner", () => {
 	const seen = new Set<string>();
 	const runner = path.join("src", "runs", "background", "subagent-runner.ts");
 	const queue = [path.join(repoRoot, runner)];
@@ -132,6 +132,7 @@ it("keeps static and dynamic Pi runtime imports out of the detached runner", () 
 		seen.add(file);
 		const source = fs.readFileSync(file, "utf-8");
 		assert.doesNotMatch(source, /\bimport\s*\(\s*["']@earendil-works\/pi-coding-agent["']/u, file);
+		assert.doesNotMatch(source, /\b(?:from|import)\s*\(?\s*["']typebox(?:\/|["'])/u, file);
 		for (const match of source.matchAll(/^(import|export)\s[^;]*?from\s+"([^"]+)";?$/gm)) {
 			const [line, , specifier] = match;
 			if (specifier.startsWith("@earendil-works/") && !/^(import|export)\s+type\s/.test(line)) runtimeImports.push(`${path.relative(repoRoot, file)}: ${line}`);
