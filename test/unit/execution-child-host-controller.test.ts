@@ -5,12 +5,13 @@ import * as fs from "node:fs";
 import type { Server, Socket } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createChildHostController } from "../../src/execution-backend/child-host-controller.ts";
+import { ChildHostLeaseError, createChildHostController } from "../../src/execution-backend/child-host-controller.ts";
 import { createMockPi } from "../support/mock-pi.ts";
 import { PiRuntimeLaunchError } from "../../src/runs/shared/pi-spawn.ts";
 import { PI_COHORT_CHILD_HOST_CONFIG } from "../../src/execution-backend/child-host-runtime.ts";
 import { CHILD_HOST_PROTOCOL_VERSION, decodeChildHostFrames, encodeChildHostMessage } from "../../src/execution-backend/child-host-protocol.ts";
 import type { ExecutionBackend, ExecutionBackendEvent, ExecutionSurfaceRequest } from "../../src/execution-backend/types.ts";
+import { createConformanceBackend, type ConformanceLease } from "../../src/execution-backend/testkit.ts";
 
 const backend: ExecutionBackend = {
 	name: "test", protocolVersion: 1,
@@ -354,6 +355,93 @@ describe("execution child host controller releaseObserver", () => {
 
 
 describe("execution child host lifetime", () => {
+	const tick = () => new Promise(resolve => setImmediate(resolve));
+
+	for (const [event, message] of [
+		[{ type: "exited", status: 1, signal: null }, "External host exited before becoming ready"],
+		[{ type: "surface_closed", requested: false }, "External surface closed before host became ready"],
+		[{ type: "backend_disconnected", surface: { kind: "other", id: "other" }, reason: "private detail" }, "External backend disconnected before host became ready"],
+	] as const) it(`rejects readiness immediately on ${event.type} before host_ready`, async () => {
+		const { server, dependencies } = fakeHostDependencies();
+		const controller = await createChildHostController({ runtime, backend: createConformanceBackend(), runId: "run", childId: "child", cwd: os.tmpdir(), signal: new AbortController().signal }, dependencies);
+		const lease = controller.lease as ConformanceLease;
+		try {
+			const socket = server.connect();
+			let exited = false;
+			void controller.hostExit.then(() => { exited = true; });
+			if (event.type !== "backend_disconnected") {
+				lease.push({ ...event, surface: { ...lease.handle.surface, kind: "other" } });
+				lease.push({ ...event, surface: { ...lease.handle.surface, id: "other" } });
+				await Promise.race([controller.ready, tick()]);
+				assert.equal(exited, false);
+			}
+			lease.push(event);
+			await assert.rejects(Promise.race([controller.ready, tick()]), { kind: event.type, message });
+			assert.equal(exited, event.type === "exited");
+			assert.equal(socket.destroys, 1);
+		} finally { controller.dispose(); await controller.releaseObserver(); }
+	});
+
+	for (const event of [
+		{ type: "surface_closed", requested: false },
+		{ type: "surface_closed", requested: true },
+		{ type: "backend_disconnected", surface: { kind: "other", id: "other" }, reason: "private detail" },
+	] as const) it(`rejects the active attempt on ${event.type}${event.type === "surface_closed" ? ` requested=${event.requested}` : ""} with the socket open`, async () => {
+		const { server, dependencies } = fakeHostDependencies();
+		const controller = await createChildHostController({ runtime, backend: createConformanceBackend(), runId: "run", childId: "child", cwd: os.tmpdir(), signal: new AbortController().signal }, dependencies);
+		const lease = controller.lease as ConformanceLease;
+		try {
+			const socket = connectFakeHost(server);
+			await controller.ready;
+			const attempt = controller.startAttempt({ attemptId: "a", command: "node", args: [], cwd: os.tmpdir(), environment: {} });
+			for (const surface of [{ ...lease.handle.surface, kind: "other" }, { ...lease.handle.surface, id: "other" }]) {
+				lease.push({ type: "surface_closed", surface, requested: false });
+				lease.push({ type: "exited", surface, status: 0, signal: null });
+			}
+			assert.equal(await Promise.race([attempt, controller.hostExit, tick()]), undefined);
+			lease.push(event);
+			await assert.rejects(Promise.race([attempt, tick()]), {
+				name: ChildHostLeaseError.name, kind: event.type,
+				message: event.type === "surface_closed" ? "External execution surface closed unexpectedly" : "External execution backend disconnected",
+			});
+			assert.equal(socket.destroys, 0);
+			assert.equal(await Promise.race([controller.hostExit, tick()]), undefined);
+			lease.push({ type: "exited", status: 1, signal: null });
+			assert.deepEqual(await Promise.race([controller.hostExit, tick()]), { status: 1, signal: null });
+			const shutdown = controller.shutdown();
+			serverSocketAck(server);
+			await shutdown;
+		} finally { controller.dispose(); await controller.releaseObserver(); }
+	});
+
+	it("keeps late child exit, host exit and shutdown acknowledgement observable through teardown", async () => {
+		const { server, dependencies } = fakeHostDependencies();
+		const controller = await createChildHostController({ runtime, backend: createConformanceBackend(), runId: "run", childId: "child", cwd: os.tmpdir(), signal: new AbortController().signal }, dependencies);
+		const lease = controller.lease as ConformanceLease;
+		try {
+			const socket = connectFakeHost(server);
+			await controller.ready;
+			const attempt = controller.startAttempt({ attemptId: "a", command: "node", args: [], cwd: os.tmpdir(), environment: {} });
+			const correlation = { protocolVersion: CHILD_HOST_PROTOCOL_VERSION, runId: "run", childId: "child", attemptId: "a" };
+			socket.emit("data", encodeChildHostMessage({ ...correlation, kind: "attempt_started" }));
+			controller.beginTeardown();
+			controller.beginTeardown();
+			lease.push({ type: "surface_closed", requested: false });
+			lease.push({ type: "backend_disconnected", reason: "during cleanup" });
+			assert.equal(await Promise.race([attempt, controller.hostExit, tick()]), undefined);
+			socket.emit("data", encodeChildHostMessage({ ...correlation, kind: "attempt_exited", status: null, signal: "SIGHUP" }));
+			assert.deepEqual(await attempt, { status: null, signal: "SIGHUP" });
+			const shutdown = controller.shutdown();
+			lease.push({ type: "surface_closed", requested: true });
+			lease.push({ type: "backend_disconnected", reason: "during shutdown" });
+			lease.push({ type: "exited", status: 0, signal: null });
+			assert.deepEqual(await Promise.race([controller.hostExit, shutdown, tick()]), { status: 0, signal: null });
+			serverSocketAck(server);
+			await shutdown;
+			assert.equal(socket.destroys, 0);
+		} finally { controller.dispose(); await controller.releaseObserver(); }
+	});
+
 	for (const earlyReady of [false, true]) it(`detaches launch cancellation at readiness (early=${earlyReady})`, async () => {
 		const aborter = new AbortController();
 		const { server, dependencies } = fakeHostDependencies();
@@ -412,7 +500,6 @@ describe("execution child host lifetime", () => {
 			assert.ok(controller.hostExit instanceof Promise);
 			let observed = false;
 			void controller.hostExit.then(() => { observed = true; });
-			const tick = () => new Promise(resolve => setImmediate(resolve));
 			for (const event of [
 				{ type: "exited", surface: { kind: "test", id: "other" }, status: 0, signal: null },
 				{ type: "exited", surface: { kind: "other", id: "1" }, status: 0, signal: null },

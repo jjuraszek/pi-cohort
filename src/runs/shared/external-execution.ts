@@ -5,6 +5,7 @@ import { DEFAULT_CONTROL_CONFIG } from "./subagent-control.ts";
 import type { Message, Usage } from "@earendil-works/pi-ai";
 import {
 	ChildHostAttemptDispatchError,
+	ChildHostLeaseError,
 	createChildHostController,
 	type ChildHostController,
 	type ChildHostControllerOptions,
@@ -95,6 +96,9 @@ export function externalExecutionDiagnosticCode(error: unknown): ExternalExecuti
 
 /** An attempt's pi did not report its session started in time; the surface has been asked to close. */
 export class ExternalStartDeadlineError extends Error {}
+export class ExternalSurfaceLostError extends Error {}
+
+const UNCONFIRMED_TERMINATION = "Process termination could not be confirmed; manual cleanup may be required.";
 
 export function isInterruptedExternalAttemptError(error: unknown): error is Error & { interrupted: true } {
 	return error instanceof Error && (error as Error & { interrupted?: boolean }).interrupted === true;
@@ -299,8 +303,6 @@ export async function createExternalExecution(
 	const controlDeadline = dependencies.controlDeadline ?? withControlDeadline;
 	const now = dependencies.monotonicNow ?? (() => performance.now());
 	let interruptedFinish: ExternalExecutionFinishResult | undefined;
-	const ready = deadline(controller.ready, options.readyTimeoutMs ?? 30_000, controller.lease.handle.display.label);
-	void ready.catch(() => {});
 	const watchDependencies = defaultWatchDependencies();
 	const createControl = dependencies.createControl ?? (identity => createExecutionControlChannel(identity));
 	const createWatcher = dependencies.createWatcher ?? ((sessionFile, identity, onNewMessage) => createSessionWatcher(sessionFile, identity, watchDependencies, onNewMessage));
@@ -316,10 +318,27 @@ export async function createExternalExecution(
 		throw error;
 	}));
 
+	let hostExited = false;
+	void controller.hostExit.then(() => { hostExited = true; }, () => {});
+	const ready = deadline(controller.ready, options.readyTimeoutMs ?? 30_000, controller.lease.handle.display.label).catch(error => {
+		if (!(error instanceof ChildHostLeaseError)) throw error;
+		controller.beginTeardown();
+		try { controller.dispose(); } catch {}
+		interruptedFinish = { handle: controller.lease.handle, retained: true };
+		void releaseObserver().catch(() => {});
+		const summary = `${ChildHostLeaseError.beforeReady[error.kind]}.`;
+		throw new ExternalSurfaceLostError(hostExited ? summary : `${summary}\n${UNCONFIRMED_TERMINATION}`);
+	});
+	void ready.catch(() => {});
+
 	const runAttempt = async (request: ExternalAttemptRequest): Promise<ExternalAttemptResult> => {
 		if (active) throw new Error("external execution owner is busy");
 		if (!request.attemptId || attemptedIds.has(request.attemptId)) throw new Error("external execution attemptId has already been used");
-		if (interruptedFinish) throw new Error("external execution owner has been interruption-cleaned");
+		if (interruptedFinish) {
+			// Startup can fail before the background runner submits its first attempt.
+			await ready;
+			throw new Error("external execution owner has been interruption-cleaned");
+		}
 		active = true;
 		attemptedIds.add(request.attemptId);
 		let control: ExecutionControlChannel | undefined;
@@ -351,11 +370,10 @@ export async function createExternalExecution(
 				.catch(() => false)
 				.then(started => started ? new Promise<never>(() => {}) : { kind: "start_deadline" as const });
 			let observedExit: ChildHostExit | undefined;
-			let hostExited = false;
 			void exitPromise.then(exit => { observedExit = exit; }, () => {});
-			void controller.hostExit.then(() => { hostExited = true; }, () => {});
 			const finalizeInterrupted = async (initial?: ReplayedSession, initialError?: unknown, shutdownRequest?: Promise<string>): Promise<ExternalAttemptResult> => {
 				acceptInterruption();
+				controller.beginTeardown();
 				let endpoint = interruptedAt! + controlTimeoutMs;
 				let fallback = false;
 				let closed = false;
@@ -370,6 +388,7 @@ export async function createExternalExecution(
 				};
 				const forceCleanup = async () => {
 					if (closeAttempted) return;
+					controller.beginTeardown();
 					closeAttempted = true;
 					endpoint = interruptedAt! + 2 * controlTimeoutMs;
 					try { await wait(options.backend.close(controller.lease.handle, "explicit_cleanup"), "explicit cleanup"); closed = true; } catch (error) { note(error); }
@@ -435,7 +454,7 @@ export async function createExternalExecution(
 					}
 				}
 				interruptedFinish = { handle: controller.lease.handle, retained: !closed };
-				if (!observedExit || !hostExited || (fallback && !closed)) diagnostics.push("Process termination could not be confirmed; manual cleanup may be required.");
+				if (!observedExit || !hostExited || (fallback && !closed)) diagnostics.push(UNCONFIRMED_TERMINATION);
 				if (primary) {
 					const error = primary instanceof Error ? primary : new Error(String(primary));
 					Object.assign(error, { interrupted: true });
@@ -447,6 +466,7 @@ export async function createExternalExecution(
 			};
 			// Pi has no control channel before its session starts, so closing the surface is the only way to end it.
 			const failStartDeadline = async (): Promise<never> => {
+				controller.beginTeardown();
 				const endpoint = now() + controlTimeoutMs;
 				const wait = <T>(promise: Promise<T>, label: string) => controlDeadline(promise, Math.max(0, endpoint - now()), label);
 				const closed = await wait((async () => options.backend.close(controller.lease.handle, "explicit_cleanup"))(), "start deadline cleanup").then(() => true, () => false);
@@ -460,8 +480,19 @@ export async function createExternalExecution(
 				interruptedFinish = { handle: controller.lease.handle, retained: !closed };
 				throw new ExternalStartDeadlineError([
 					`Subagent killed: pi did not start its session within the start deadline (startDeadlineMs=${startDeadlineMs}ms).`,
-					...(childExited && hostGone ? [] : ["Process termination could not be confirmed; manual cleanup may be required."]),
+					...(childExited && hostGone ? [] : [UNCONFIRMED_TERMINATION]),
 				].join("\n"));
+			};
+			const failLeaseLoss = (error: ChildHostLeaseError): never => {
+				controller.beginTeardown();
+				try { watcher!.close(); } catch {}
+				try { controller.dispose(); } catch {}
+				disposed = true;
+				interruptedFinish = { handle: controller.lease.handle, retained: true };
+				void control!.close().catch(() => {});
+				void releaseObserver().catch(() => {});
+				const summary = error.kind === "surface_closed" ? ChildHostLeaseError.duringAttempt.surface_closed : ChildHostLeaseError.duringAttempt.backend_disconnected;
+				throw new ExternalSurfaceLostError(`${summary}.\n${UNCONFIRMED_TERMINATION}`);
 			};
 			let first;
 			try { first = await Promise.race([
@@ -475,6 +506,7 @@ export async function createExternalExecution(
 					throw error.cause;
 				}
 				if (interruptedAt !== undefined) return await finalizeInterrupted(undefined, error);
+				if (error instanceof ChildHostLeaseError) failLeaseLoss(error);
 				throw error;
 			} finally { deadline.cancel(); }
 			if (first.kind === "start_deadline") return await failStartDeadline();
@@ -490,7 +522,11 @@ export async function createExternalExecution(
 				replayed = first.replayed;
 				const shutdownRequest = control.request("shutdown");
 				try {
-					const shutdown = await Promise.race([shutdownRequest.then(() => "shutdown" as const), abort.promise.then(() => "abort" as const)]);
+					// A child exit does not replace shutdown evidence, but lease loss cannot wait for the write.
+					const leaseLoss = new Promise<never>((_, reject) => {
+						void exitPromise.catch(error => { if (error instanceof ChildHostLeaseError) reject(error); });
+					});
+					const shutdown = await Promise.race([shutdownRequest.then(() => "shutdown" as const), abort.promise.then(() => "abort" as const), leaseLoss]);
 					if (shutdown === "abort") return await finalizeInterrupted(replayed, undefined, shutdownRequest);
 					const stopped = await Promise.race([
 						controlDeadline(exitPromise, controlTimeoutMs, "post-shutdown exit").then(exit => ({ exit })),
@@ -500,6 +536,7 @@ export async function createExternalExecution(
 					exit = stopped.exit;
 				} catch (error) {
 					if (interruptedAt !== undefined && !disposed) return await finalizeInterrupted(replayed, error, shutdownRequest);
+					if (interruptedAt === undefined && error instanceof ChildHostLeaseError) failLeaseLoss(error);
 					throw error;
 				}
 				let final: ReplayedSession | undefined;
@@ -526,7 +563,7 @@ export async function createExternalExecution(
 			}
 			return mapResult(request, replayed, exit);
 		} catch (error) {
-			if (launchRequested) throw error;
+			if (launchRequested || error instanceof ExternalSurfaceLostError) throw error;
 			setupError = new ExternalAttemptSetupError(error);
 			throw setupError;
 		} finally {
@@ -545,6 +582,7 @@ export async function createExternalExecution(
 		ready,
 		runAttempt,
 		finish(disposition) {
+			if (active) return Promise.reject(new Error("external execution owner is busy"));
 			if (finishDisposition && finishDisposition !== disposition) {
 				return Promise.reject(new Error(`external execution owner is already finishing as ${finishDisposition}`));
 			}
@@ -553,8 +591,8 @@ export async function createExternalExecution(
 			}
 			finishDisposition = disposition;
 			return (finishPromise ??= (async () => {
-				if (active) throw new Error("external execution owner is busy");
 				if (interruptedFinish) return interruptedFinish;
+				controller.beginTeardown();
 				if (disposition === "retained" && attemptedIds.size === 0) {
 					let closed = false;
 					let endpoint = now() + controlTimeoutMs;

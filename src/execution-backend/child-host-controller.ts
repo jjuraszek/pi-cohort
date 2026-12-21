@@ -7,14 +7,34 @@ import { ChildHostFrameDecoder, encodeChildHostMessage, type ChildHostMessage } 
 import { PI_COHORT_CHILD_HOST_CONFIG } from "./child-host-runtime.ts";
 import { backendOptions, type ChildSettings } from "../runs/shared/child-settings.ts";
 import { ensureJitiCliPath } from "../runs/shared/jiti-cli.ts";
-import type { ExecutionBackend, ExecutionBackendLease } from "./types.ts";
+import type { ExecutionBackend, ExecutionBackendEvent, ExecutionBackendLease } from "./types.ts";
 import { getPiSpawnCommand, PiRuntimeLaunchError, type PiRuntimeIdentity } from "../runs/shared/pi-spawn.ts";
 
 export interface ChildHostAttempt { readonly attemptId: string; readonly command: string; readonly args: readonly string[]; readonly cwd: string; readonly environment: Readonly<Record<string, string>>; }
 export interface ChildHostExit { readonly status: number | null; readonly signal: string | null; }
-export interface ChildHostController { readonly lease: ExecutionBackendLease; readonly ready: Promise<void>; readonly hostExit: Promise<ChildHostExit>; dispose(): void; startAttempt(attempt: ChildHostAttempt): Promise<ChildHostExit>; shutdown(): Promise<void>; releaseObserver(): Promise<void>; }
+export interface ChildHostController { readonly lease: ExecutionBackendLease; readonly ready: Promise<void>; readonly hostExit: Promise<ChildHostExit>; beginTeardown(): void; dispose(): void; startAttempt(attempt: ChildHostAttempt): Promise<ChildHostExit>; shutdown(): Promise<void>; releaseObserver(): Promise<void>; }
 export interface ChildHostControllerOptions { readonly runtime: PiRuntimeIdentity; readonly backend: ExecutionBackend; readonly runId: string; readonly childId: string; readonly cwd: string; readonly title?: string; readonly settings?: ChildSettings; readonly signal: AbortSignal; }
 export interface ChildHostControllerDependencies { readonly fs?: typeof fs; readonly ensureJiti?: (root: string) => string | undefined; readonly childHostCommand?: () => { command: string; args: readonly string[] }; readonly platform?: NodeJS.Platform; readonly createServer?: typeof net.createServer; }
+
+export class ChildHostLeaseError extends Error {
+	readonly kind: "exited" | "surface_closed" | "backend_disconnected";
+	static readonly beforeReady = {
+		exited: "External host exited before becoming ready",
+		surface_closed: "External surface closed before host became ready",
+		backend_disconnected: "External backend disconnected before host became ready",
+	} as const;
+
+	static readonly duringAttempt = {
+		surface_closed: "External execution surface closed unexpectedly",
+		backend_disconnected: "External execution backend disconnected",
+	} as const;
+
+	constructor(kind: ChildHostLeaseError["kind"], message: string) {
+		super(message);
+		this.name = "ChildHostLeaseError";
+		this.kind = kind;
+	}
+}
 
 /** The controller knows the start frame was not submitted to the socket. */
 export class ChildHostAttemptDispatchError extends Error {
@@ -69,7 +89,7 @@ export async function createChildHostController(options: ChildHostControllerOpti
 			fileSystem.writeFileSync(descriptor, JSON.stringify({ protocolVersion: 1, socketPath, runId: options.runId, childId: options.childId, surfaceEnvironmentPrefixes: options.backend.surfaceEnvironmentPrefixes ?? [] }));
 		} finally { if (descriptor !== undefined) fileSystem.closeSync(descriptor); }
 
-		let lease: ExecutionBackendLease | undefined;
+		let teardown = false;
 		let ready = false;
 		let releasePromise: Promise<void> | undefined;
 		let active: { readonly attemptId: string; started: boolean; resolve: (exit: ChildHostExit) => void; reject: (error: Error) => void } | undefined;
@@ -137,7 +157,7 @@ export async function createChildHostController(options: ChildHostControllerOpti
 		const host = dependencies.childHostCommand?.() ?? childHostCommand(options.runtime, dependencies.ensureJiti ?? ensureJitiCliPath);
 		const launchOptions = backendOptions(options.settings, options.backend.name);
 		const awareness = { ...(options.title === undefined ? {} : { title: options.title }), ...(launchOptions === undefined ? {} : { options: launchOptions }) };
-		lease = await options.backend.launch({
+		const lease = await options.backend.launch({
 			command: host.command,
 			args: host.args,
 			cwd: options.cwd,
@@ -149,18 +169,29 @@ export async function createChildHostController(options: ChildHostControllerOpti
 		});
 		let resolveHostExit!: (exit: ChildHostExit) => void;
 		const hostExit = new Promise<ChildHostExit>(resolve => { resolveHostExit = resolve; });
+		const matchesLeasedSurface = (event: ExecutionBackendEvent) =>
+			event.surface.kind === lease.handle.surface.kind && event.surface.id === lease.handle.surface.id;
 		void (async () => {
 			try {
-				for await (const event of lease!.events) {
+				for await (const event of lease.events) {
 					if (disposed) break;
-					if (event.type === "exited" && event.surface.kind === lease!.handle.surface.kind && event.surface.id === lease!.handle.surface.id) {
-						resolveHostExit({ status: event.status, signal: event.signal });
+					if (event.type !== "backend_disconnected" && !matchesLeasedSurface(event)) continue;
+					if (event.type === "exited") resolveHostExit({ status: event.status, signal: event.signal });
+					if (closed || teardown) continue;
+					if (event.type !== "exited" && event.type !== "surface_closed" && event.type !== "backend_disconnected") continue;
+					if (!ready) {
+						fail(new ChildHostLeaseError(event.type, ChildHostLeaseError.beforeReady[event.type]));
+					} else if (active && !pendingShutdown && event.type !== "exited") {
+						const pending = active;
+						active = undefined;
+						pending.reject(new ChildHostLeaseError(event.type, ChildHostLeaseError.duringAttempt[event.type]));
 					}
 				}
 			} catch { /* Missing exit evidence remains unconfirmed. */ }
 		})();
 		return {
 			hostExit,
+			beginTeardown() { teardown = true; },
 			dispose() {
 				if (disposed) return;
 				disposed = true;
@@ -168,7 +199,7 @@ export async function createChildHostController(options: ChildHostControllerOpti
 				attemptedIds.clear();
 				cleanup();
 			},
-			get lease() { return lease!; },
+			lease,
 			ready: readyPromise,
 			startAttempt(attempt) {
 				return new Promise<ChildHostExit>((resolve, reject) => {
@@ -203,7 +234,7 @@ export async function createChildHostController(options: ChildHostControllerOpti
 				});
 			},
 			releaseObserver() {
-				return (releasePromise ??= lease!.release().catch(error => {
+				return (releasePromise ??= lease.release().catch(error => {
 					releasePromise = undefined;
 					throw error;
 				}));

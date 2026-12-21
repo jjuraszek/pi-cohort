@@ -24,7 +24,7 @@ const runtime = mock.runtime;
 function runSync(cwd: string, agents: AgentConfig[], name: string, task: string, options: RunSyncOptions, deps: RunSyncDependencies = {}) {
 	return execute(cwd, agents, name, task, { runtime, ...options }, deps);
 }
-import { ExternalExecutionDiagnosticError, ExternalStartDeadlineError, type ExternalAttemptResult, type ExternalExecution, type ExternalExecutionOptions } from "../../src/runs/shared/external-execution.ts";
+import { ExternalExecutionDiagnosticError, ExternalStartDeadlineError, ExternalSurfaceLostError, type ExternalAttemptResult, type ExternalExecution, type ExternalExecutionOptions } from "../../src/runs/shared/external-execution.ts";
 import type { RunExternalSingleAttemptInput } from "../../src/runs/foreground/external-single-attempt.ts";
 import { snapshotResult } from "../../src/runs/foreground/attempt-finalization.ts";
 import type { SingleResult } from "../../src/shared/types.ts";
@@ -490,21 +490,25 @@ describe("runSync external start deadline", () => {
 		assert.equal(h.ownerOptions[0].startDeadlineMs, expected);
 	});
 
-	for (const fallbackModels of [undefined, ["two/model"]]) {
-		it(`fails the child without another model attempt (${fallbackModels ? "remaining candidates" : "single candidate"})`, async () => {
+	for (const { error, fallbackModels } of [
+		{ error: new ExternalStartDeadlineError(deadlineError), fallbackModels: undefined },
+		{ error: new ExternalStartDeadlineError(deadlineError), fallbackModels: ["two/model"] },
+		{ error: new ExternalSurfaceLostError("External execution backend disconnected.\nProcess termination could not be confirmed; manual cleanup may be required."), fallbackModels: ["two/model"] },
+	]) {
+		it(`fails the child on ${error.constructor.name} without another model attempt (${fallbackModels ? "remaining candidates" : "single candidate"})`, async () => {
 			const h = dependencies(externalSelection);
 			h.deps.runExternalAttempt = async input => {
 				h.attempts.push(input);
-				throw new ExternalStartDeadlineError(deadlineError);
+				throw error;
 			};
 			const output = await runSync("/runtime", [makeAgent("worker", { model: "one/model", fallbackModels })], "worker", "Task", {
 				runId: "start-deadline-failure", acceptance: noAcceptance,
 				controlConfig: resolveControlConfig(undefined, { startDeadlineMs: 1000 }),
 			}, h.deps);
 			assert.equal(output.exitCode, 1);
-			assert.equal(output.error, deadlineError);
+			assert.equal(output.error, error.message);
 			assert.equal(output.interrupted, undefined);
-			assert.equal(h.attempts.length, 1, "a start-deadline failure must not start a fallback model");
+			assert.equal(h.attempts.length, 1);
 			assert.deepEqual(output.attemptedModels, ["one/model"]);
 			assert.equal(h.nativeCalls(), 0);
 			assert.deepEqual(h.finishes, ["retained"]);
@@ -604,9 +608,11 @@ describe("runSync execution backend routing", () => {
 	});
 
 	it("preserves typed external startup and ready failures without attempts", async t => {
-		for (const phase of ["startup", "ready"] as const) await t.test(phase, async () => {
+		for (const phase of ["startup", "ready", "lease loss"] as const) await t.test(phase, async () => {
 			const h = dependencies(externalSelection);
-			const error = new PiRuntimeLaunchError(`rate limit: selected runtime ${phase}`);
+			const error = phase === "lease loss"
+				? new ExternalSurfaceLostError("External surface closed before host became ready.\nProcess termination could not be confirmed; manual cleanup may be required.")
+				: new PiRuntimeLaunchError(`rate limit: selected runtime ${phase}`);
 			if (phase === "startup") h.deps.createExternalOwner = async options => { h.ownerOptions.push(options); throw error; };
 			else h.deps.createExternalOwner = async options => {
 				h.ownerOptions.push(options);
@@ -620,7 +626,8 @@ describe("runSync execution backend routing", () => {
 			assert.equal(h.attempts.length, 0);
 			assert.equal(h.nativeCalls(), 0);
 			assert.equal(output.modelAttempts, undefined);
-			assert.deepEqual(h.finishes, phase === "ready" ? ["retained"] : []);
+			assert.equal(output.interrupted, undefined);
+			assert.deepEqual(h.finishes, phase === "startup" ? [] : ["retained"]);
 		});
 	});
 
