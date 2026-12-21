@@ -607,7 +607,8 @@ for (const failure of ["backend launch", "live status write", "disconnect before
 			return this;
 		});
 	}
-	const lifecycle: BackendLifecycle = { releases: 0, closes: 0, launchError: launchFailed ? startupSecret : undefined };
+	const closeReasons: string[] = [];
+	const lifecycle: BackendLifecycle = { releases: 0, closes: 0, launchError: launchFailed ? startupSecret : undefined, onClose: reason => closeReasons.push(reason) };
 	const backendName = `fake-bg-runner-startup-${process.pid}`;
 	const backend = makeBackend(backendName, binDir, requests, hosts, lifecycle);
 	const dispose = registerExecutionBackend(launchFailed || publishFailed ? backend : {
@@ -661,9 +662,10 @@ for (const failure of ["backend launch", "live status write", "disconnect before
 			assert.equal(lifecycle.closes, 0);
 		} else if (publishFailed) {
 			assert.equal(result.error, "External execution attempt failed");
-			assert.equal(result.executionSurface?.retained, true);
+			// The unused host cannot acknowledge shutdown before host_ready.
+			assert.deepEqual(closeReasons, ["explicit_cleanup"]);
+			assert.equal(result.executionSurface?.retained, false);
 			assert.equal(lifecycle.releases, 1);
-			assert.equal(lifecycle.closes, 0);
 		} else {
 			assert.match(result.error ?? "", /^External execution attempt failed/);
 			assert.doesNotMatch(result.error ?? "", /child host disconnected/);

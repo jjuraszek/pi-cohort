@@ -425,8 +425,12 @@ export interface AcceptanceLedger {
 	};
 }
 
-export interface ExecutionSurfaceResult {
+export interface ExecutionSurfaceState {
 	handle: import("../execution-backend/types.ts").ExecutionSurfaceHandle;
+	retained?: boolean;
+}
+
+export interface ExecutionSurfaceResult extends ExecutionSurfaceState {
 	retained: boolean;
 }
 
@@ -667,6 +671,7 @@ export interface AsyncStatus {
 		id: string;
 		agent: string;
 		backend?: ChildBackend;
+		executionSurface?: ExecutionSurfaceState;
 		task?: string;
 		currentToolCallId?: string;
 		phase?: string;
