@@ -20,9 +20,10 @@ function fixture(t: { after: (fn: () => void) => void }, bin: unknown = { pi: "d
 
 it("launches the explicit runtime without PATH and preserves arguments", (t) => {
 	const f = fixture(t);
-	const runtime = { nodeExecPath: fs.realpathSync.native(process.execPath), piEntryPath: f.entry, piPackageRoot: f.root };
+	const runtime = { kind: "node", nodeExecPath: fs.realpathSync.native(process.execPath), piEntryPath: f.entry, piPackageRoot: f.root } as const;
 	const args = ["--mode", "json", 'read "quotes" & pipes | ü'];
 	assert.deepEqual(spawn.getPiSpawnCommand(args, runtime), { command: runtime.nodeExecPath, args: [f.entry, ...args] });
+	assert.equal(spawn.formatPiRuntimeTarget(runtime), `${runtime.nodeExecPath} ${f.entry}`);
 });
 
 for (const [label, bin, layout] of [
@@ -34,7 +35,7 @@ for (const [label, bin, layout] of [
 		const link = path.join(f.root, "linked.js");
 		fs.symlinkSync(f[layout], link);
 		const runtime = spawn.capturePiRuntime({ execPath: process.execPath, argv1: link });
-		assert.deepEqual(runtime, { nodeExecPath: fs.realpathSync.native(process.execPath), piEntryPath: f[layout], piPackageRoot: f.root });
+		assert.deepEqual(runtime, { kind: "node", nodeExecPath: fs.realpathSync.native(process.execPath), piEntryPath: f[layout], piPackageRoot: f.root });
 		assert.deepEqual(spawn.parsePiRuntime(JSON.parse(JSON.stringify(runtime)), "saved runtime"), runtime);
 	});
 }
@@ -75,12 +76,19 @@ it("rechecks package ownership before launch", (t) => {
 });
 
 it("parses exact stored strings and rejects malformed serialized fields", () => {
-	const runtime = { nodeExecPath: path.resolve("Node ü"), piEntryPath: path.join(path.resolve("Pi Space"), "CLI.js"), piPackageRoot: path.resolve("Package Ü") };
+	const legacy = { nodeExecPath: path.resolve("Node ü"), piEntryPath: path.join(path.resolve("Pi Space"), "CLI.js"), piPackageRoot: path.resolve("Package Ü") };
+	const runtime = { kind: "node", ...legacy } as const;
+	assert.deepEqual(spawn.parsePiRuntime(legacy, "saved runtime"), runtime);
 	assert.deepEqual(spawn.parsePiRuntime(runtime, "saved runtime"), runtime);
 	const unnormalized = { ...runtime, piEntryPath: `${path.resolve("Pi Space")}${path.sep}..${path.sep}CLI.js` };
 	assert.deepEqual(spawn.parsePiRuntime(unnormalized, "saved runtime"), unnormalized);
-	const invalid: unknown[] = [null, [], {}, { nodeExecPath: runtime.nodeExecPath }];
-	for (const field of Object.keys(runtime)) {
+	const compiled = { kind: "bun-binary", execPath: path.resolve("Pi Space", "pi-bin") } as const;
+	assert.deepEqual(spawn.parsePiRuntime(compiled, "saved runtime"), compiled);
+	const invalid: unknown[] = [null, [], {}, { nodeExecPath: runtime.nodeExecPath }, { ...legacy, kind: "other" },
+		{ ...legacy, execPath: compiled.execPath }, { ...runtime, execPath: compiled.execPath }, { kind: "bun-binary" },
+		...["", "relative/path", null, 42].map(execPath => ({ ...compiled, execPath }))];
+	for (const field of Object.keys(legacy)) {
+		invalid.push({ ...compiled, [field]: runtime.nodeExecPath });
 		for (const value of ["", "relative/path", null, 42]) invalid.push({ ...runtime, [field]: value });
 	}
 	for (const value of invalid) assert.throws(() => spawn.parsePiRuntime(value, "saved runtime"), { name: "PiRuntimeLaunchError", message: /saved runtime/ });

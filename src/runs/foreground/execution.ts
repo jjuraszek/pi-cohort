@@ -43,7 +43,7 @@ import { buildSkillInjection, resolveSkillsWithFallback } from "../../agents/ski
 import { appendRecentOutput } from "../shared/recent-output.ts";
 import { OpenToolCalls } from "../shared/open-tool-calls.ts";
 import { blockedLine } from "../shared/completion-guard.ts";
-import { getPiSpawnCommand, PiRuntimeLaunchError } from "../shared/pi-spawn.ts";
+import { formatPiRuntimeTarget, getPiSpawnCommand, PiRuntimeLaunchError } from "../shared/pi-spawn.ts";
 import { pinChildAgentDir } from "../../shared/agent-dir.ts";
 import { createJsonlWriter } from "../../shared/jsonl-writer.ts";
 import { recordStop, stoppingAncestor, sweepBackgroundDescendants } from "../shared/stop-control.ts";
@@ -603,7 +603,7 @@ async function runSingleAttempt(
 			if (!result.error) {
 				result.error = error instanceof Error ? error.message : String(error);
 			}
-			reject(new PiRuntimeLaunchError(`${options.runtime.nodeExecPath} ${options.runtime.piEntryPath}: ${error.message}`));
+			reject(new PiRuntimeLaunchError(`${formatPiRuntimeTarget(options.runtime)}: ${error.message}`));
 			finish(1);
 		});
 

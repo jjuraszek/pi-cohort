@@ -3,7 +3,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { capturePiRuntime, type PiRuntimeIdentity } from "../../src/runs/shared/pi-spawn.ts";
+import assert from "node:assert/strict";
+import { capturePiRuntime, type NodePiRuntimeIdentity } from "../../src/runs/shared/pi-spawn.ts";
 
 type MockSessionSummary = Pick<import("@earendil-works/pi-coding-agent").BranchSummaryEntry, "id" | "summary" | "fromId" | "usage">;
 
@@ -37,8 +38,8 @@ interface MockPiResponse {
 
 export interface MockPi {
 	readonly dir: string;
-	readonly runtime: PiRuntimeIdentity;
-	captureRuntime(): PiRuntimeIdentity;
+	readonly runtime: NodePiRuntimeIdentity;
+	captureRuntime(): NodePiRuntimeIdentity;
 	install(): void;
 	uninstall(): void;
 	onCall(response: MockPiResponse): void;
@@ -101,7 +102,11 @@ export function createMockPi(): MockPi {
 		}
 		fs.symlinkSync(fs.realpathSync.native(dependencyRoot), path.join(dependencyDir, name), process.platform === "win32" ? "junction" : "dir");
 	}
-	const captureRuntime = () => capturePiRuntime({ execPath: process.execPath, argv1: entryPath });
+	const captureRuntime = () => {
+		const runtime = capturePiRuntime({ execPath: process.execPath, argv1: entryPath });
+		assert.equal(runtime.kind, "node");
+		return runtime;
+	};
 	const runtime = Object.freeze(captureRuntime());
 	const shellScriptPath = path.join(binDir, "pi");
 	const cmdScriptPath = path.join(binDir, "pi.cmd");

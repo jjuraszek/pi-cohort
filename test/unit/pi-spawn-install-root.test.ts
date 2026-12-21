@@ -39,10 +39,22 @@ for (const layout of ["manifest-less", "staged manifest"] as const) {
 		for (const argv1 of ["/$bunfs/root/pi", "/~BUN/pi", "/%7EBUN/pi", "C:\\~BUN\\pi", "C:/%7EBUN/pi"]) {
 			const runtime = spawn.capturePiRuntime({ bunVersion: "1.4.3", execPath, argv1, installRoot: root });
 			assert.deepEqual(runtime, { kind: "bun-binary", execPath }, argv1);
+			assert.equal(spawn.formatPiRuntimeTarget(runtime), `compiled Pi executable ${execPath}`);
 			assert.deepEqual(spawn.getPiSpawnCommand(args, runtime), { command: execPath, args }, argv1);
 		}
 	});
 }
+
+it("requires a regular, executable compiled binary at capture and launch", (t) => {
+	const { root, entry } = piPackage(t);
+	const capture = (execPath: string) => spawn.capturePiRuntime({ bunVersion: "1.4.3", argv1: "/$bunfs/root/pi", execPath });
+	const unavailable = [root];
+	if (process.platform !== "win32") unavailable.push(entry);
+	for (const execPath of unavailable) {
+		assert.throws(() => capture(execPath), spawn.PiRuntimeLaunchError);
+		assert.throws(() => spawn.getPiSpawnCommand([], { kind: "bun-binary", execPath }), spawn.PiRuntimeLaunchError);
+	}
+});
 
 it("rejects non-rooted and empty Bun entries even with a usable Pi CLI on disk", (t) => {
 	const { root } = piPackage(t);
@@ -64,6 +76,7 @@ it("rejects a non-Node host even with a usable Pi installation root", (t) => {
 it("falls back to the installation root when argv[1] is not Pi's CLI", (t) => {
 	const install = piPackage(t);
 	const runtime = spawn.capturePiRuntime({ execPath: process.execPath, argv1: hostEntry(t), installRoot: install.root });
+	assert.equal(runtime.kind, "node");
 	assert.equal(runtime.piEntryPath, install.entry);
 	assert.equal(runtime.piPackageRoot, install.root);
 	assert.equal(runtime.nodeExecPath, fs.realpathSync.native(process.execPath));
@@ -76,6 +89,7 @@ it("never reads installRoot when argv[1] is Pi's CLI", (t) => {
 	const expected = spawn.capturePiRuntime({ execPath: process.execPath, argv1: cli.entry });
 	const actual = spawn.capturePiRuntime({ execPath: process.execPath, argv1: cli.entry, installRoot: empty });
 	assert.deepEqual(actual, expected);
+	assert.equal(actual.kind, "node");
 	assert.equal(actual.piPackageRoot, cli.root);
 });
 
@@ -102,6 +116,7 @@ it("falls back when argv[1] is missing and still throws without installRoot", (t
 	const install = piPackage(t);
 	const missing = path.join(os.tmpdir(), "no-such-entry-" + process.pid + ".js");
 	const runtime = spawn.capturePiRuntime({ execPath: process.execPath, argv1: missing, installRoot: install.root });
+	assert.equal(runtime.kind, "node");
 	assert.equal(runtime.piPackageRoot, install.root);
 	assert.throws(() => spawn.capturePiRuntime({ execPath: process.execPath, argv1: missing }), spawn.PiRuntimeLaunchError);
 });

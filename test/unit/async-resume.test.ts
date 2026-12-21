@@ -10,7 +10,8 @@ function writeJson(filePath: string, value: object): void {
 	fs.writeFileSync(filePath, JSON.stringify({ runtime, ...value }, null, 2), "utf-8");
 }
 
-const runtime = { nodeExecPath: "/origin/node", piEntryPath: "/origin/pi/cli.js", piPackageRoot: "/origin/pi" };
+const legacyRuntime = { nodeExecPath: "/origin/node", piEntryPath: "/origin/pi/cli.js", piPackageRoot: "/origin/pi" };
+const runtime = { kind: "node", ...legacyRuntime } as const;
 
 describe("async resume lookup", () => {
 	for (const source of ["status", "result"] as const) it(`returns the original runtime from ${source}-only metadata across two custom roots`, () => {
@@ -20,8 +21,8 @@ describe("async resume lookup", () => {
 			const sessionFile = path.join(root, "session.jsonl");
 			fs.writeFileSync(sessionFile, "");
 			const resultsDir = path.join(root, "results");
-			if (source === "status") writeJson(path.join(roots[1], "run", "status.json"), { runId: "run", state: "complete", steps: [{ agent: "worker", status: "complete", sessionFile }] });
-			else writeJson(path.join(resultsDir, "run.json"), { id: "run", agent: "worker", sessionFile, success: true });
+			if (source === "status") writeJson(path.join(roots[1], "run", "status.json"), { runtime: legacyRuntime, runId: "run", state: "complete", steps: [{ agent: "worker", status: "complete", sessionFile }] });
+			else writeJson(path.join(resultsDir, "run.json"), { runtime: legacyRuntime, id: "run", agent: "worker", sessionFile, success: true });
 			const target = resolveAsyncResumeTarget({ id: "run" }, { asyncDirRoot: roots, resultsDir });
 			assert.deepEqual(target.runtime, runtime);
 			assert.equal(target.agent, "worker");
