@@ -580,7 +580,7 @@ test(`runSingleStep retains the surface after an external ${failure} failure`, u
 });
 }
 
-for (const failure of ["backend launch", "disconnect before host_ready", "disconnect after host_ready"] as const) test(`runSingleStep records no attempt after external startup failure: ${failure}`, unixOnly, async t => {
+for (const failure of ["backend launch", "live status write", "disconnect before host_ready", "disconnect after host_ready"] as const) test(`runSingleStep records no attempt after external startup failure: ${failure}`, unixOnly, async t => {
 	const tempDir = createTempDir("bg-runner-startup-");
 	const binDir = path.join(tempDir, "bin");
 	const argsPath = path.join(tempDir, "pi-args.json");
@@ -591,6 +591,7 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 	const requests: ExecutionSurfaceRequest[] = [];
 	const hosts: ReturnType<typeof spawn>[] = [];
 	const launchFailed = failure === "backend launch";
+	const publishFailed = failure === "live status write";
 	const afterReady = failure === "disconnect after host_ready";
 	let hostSocket: net.Socket | undefined;
 	let closedBeforeControl = false;
@@ -609,7 +610,7 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 	const lifecycle: BackendLifecycle = { releases: 0, closes: 0, launchError: launchFailed ? startupSecret : undefined };
 	const backendName = `fake-bg-runner-startup-${process.pid}`;
 	const backend = makeBackend(backendName, binDir, requests, hosts, lifecycle);
-	const dispose = registerExecutionBackend(launchFailed ? backend : {
+	const dispose = registerExecutionBackend(launchFailed || publishFailed ? backend : {
 		...backend,
 		launch: request => backend.launch({ ...request, command: process.execPath, args: ["-e", `
 			const { socketPath, runId, childId } = JSON.parse(require("node:fs").readFileSync(process.env.PI_COHORT_CHILD_HOST_CONFIG, "utf8"));
@@ -636,6 +637,9 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 			cwd: tempDir,
 			sessionEnabled: true,
 			id: "bg-runner-startup", childId: "child-startup",
+			onBackend(_backend, _task, surface) {
+				if (publishFailed && surface) throw new Error("status write failed");
+			},
 			flatIndex: 0,
 			flatStepCount: 1,
 			outputFile: path.join(tempDir, "output-0.log"),
@@ -654,6 +658,11 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 			assert.ok(!result.error.includes(startupSecret));
 			assert.equal(result.executionSurface, undefined);
 			assert.equal(lifecycle.releases, 0);
+			assert.equal(lifecycle.closes, 0);
+		} else if (publishFailed) {
+			assert.equal(result.error, "External execution attempt failed");
+			assert.equal(result.executionSurface?.retained, true);
+			assert.equal(lifecycle.releases, 1);
 			assert.equal(lifecycle.closes, 0);
 		} else {
 			assert.match(result.error ?? "", /^External execution attempt failed/);
