@@ -132,7 +132,7 @@ function harness() {
 		ensureSessionFile() { calls.push("session"); },
 	};
 	return {
-		backend, controller, ready, terminal, exit, hostExit, calls, starts, controls, closeReasons, dependencies,
+		backend, controller, control, watcher, ready, terminal, exit, hostExit, calls, starts, controls, closeReasons, dependencies,
 		interruptController, interruptSignal: interruptController.signal,
 		setContent(value: string) { content = value; },
 		counts: () => ({ releases, closes, shutdowns }),
@@ -170,6 +170,41 @@ describe("external foreground execution owner", () => {
 		assert.deepEqual(await Promise.race([owner.finish("retained"), flush()]), { handle, retained: true });
 		assert.deepEqual(fake.calls, ["controller", "teardown", "dispose", "release"]);
 	});
+
+	for (const [kind, summary] of [
+		["surface_closed", "External execution surface closed unexpectedly."],
+		["backend_disconnected", "External execution backend disconnected."],
+	] as const) for (const phase of ["before result", "during shutdown request", "after shutdown request"]) {
+		it(`fails immediately on ${kind} ${phase} without waiting for disposal`, async t => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const fake = harness();
+			const shutdown = deferred<string>();
+			if (phase === "during shutdown request") fake.control.request = action => { fake.controls.push(action); return shutdown.promise; };
+			fake.watcher.close = () => { fake.calls.push("watcher-close"); throw new Error("watcher close failed"); };
+			fake.controller.dispose = () => { fake.calls.push("dispose"); throw new Error("dispose failed"); };
+			fake.control.close = () => { fake.calls.push("control-close"); return new Promise(() => {}); };
+			fake.controller.releaseObserver = () => { fake.calls.push("release"); return new Promise(() => {}); };
+			const owner = await ownerFrom(fake);
+			fake.ready.resolve();
+			const pending = owner.runAttempt(request());
+			if (phase !== "before result") fake.terminal.resolve(replay());
+			await flush();
+			assert.equal(fake.starts.length, 1);
+			assert.deepEqual(fake.controls, phase === "before result" ? [] : ["shutdown"]);
+			await assert.rejects(owner.finish("delivered"), /busy/);
+			assert.equal(fake.calls.includes("teardown"), false);
+			fake.exit.reject(new ChildHostLeaseError(kind, "private backend details"));
+			await assert.rejects(Promise.race([pending, flush()]), (error: Error) => {
+				assert.ok(error instanceof ExternalSurfaceLostError);
+				assert.equal(error.message, `${summary}\n${unconfirmed}`);
+				return true;
+			});
+			shutdown.reject(new Error("late write failure"));
+			for (let i = 0; i < 2; i++) assert.deepEqual(await Promise.race([owner.finish("retained"), flush()]), { handle, retained: true });
+			assert.deepEqual(fake.calls.slice(-5), ["teardown", "watcher-close", "dispose", "control-close", "release"]);
+			assert.deepEqual(fake.closeReasons, []);
+		});
+	}
 
 	it("returns the surface before readiness settles", async () => {
 		const fake = harness();
@@ -503,6 +538,7 @@ describe("external foreground execution owner", () => {
 			const result = await pending;
 			assert.equal(result.interrupted, true);
 			assert.deepEqual(fake.controls, ["abort", "shutdown"]);
+			assert.equal(fake.calls[fake.calls.indexOf("control-abort") - 1], "teardown");
 		}
 	});
 
@@ -553,7 +589,7 @@ describe("external foreground execution owner", () => {
 		const owner = await ownerFrom(fake); fake.ready.resolve();
 		assert.deepEqual(await owner.finish("delivered"), { handle, retained: false });
 		assert.deepEqual(await owner.finish("delivered"), { handle, retained: false });
-		assert.deepEqual(fake.calls, ["controller", "host-shutdown", "backend-close", "release", "dispose"]);
+		assert.deepEqual(fake.calls, ["controller", "teardown", "host-shutdown", "backend-close", "release", "dispose"]);
 		assert.deepEqual(fake.counts(), { releases: 1, closes: 1, shutdowns: 1 });
 	});
 
@@ -567,7 +603,7 @@ describe("external foreground execution owner", () => {
 		assert.equal(fake.calls.includes("dispose"), false);
 		assert.deepEqual(await owner.finish("retained"), { handle, retained: true });
 		await owner.finish("retained");
-		assert.deepEqual(fake.calls.slice(-3), ["host-shutdown", "release", "dispose"]);
+		assert.deepEqual(fake.calls.slice(-4), ["teardown", "host-shutdown", "release", "dispose"]);
 		for (const call of ["dispose", "watcher-close", "control-close", "release"]) assert.equal(fake.calls.filter(value => value === call).length, 1);
 		assert.equal(fake.counts().closes, 0);
 	});
@@ -932,6 +968,7 @@ describe("external foreground execution owner", () => {
 		const owner = await ownerFrom(fake, { controlTimeoutMs: 100 }); fake.ready.resolve();
 		const result = await owner.runAttempt(request());
 		assert.deepEqual(fake.counts(), { closes: 1, shutdowns: 1, releases: 1 });
+		assert.equal(fake.calls[fake.calls.indexOf("backend-close") - 1], "teardown");
 		assert.ok(fake.calls.indexOf("host-shutdown") < fake.calls.indexOf("dispose"));
 		assert.equal(waits.some(wait => wait.label === "host exit observation"), false);
 		const shutdownWait = waits.find(wait => wait.label === "host shutdown")!;
@@ -1361,6 +1398,7 @@ describe("external execution start deadline", () => {
 		t.mock.timers.tick(1);
 		await flush();
 		assert.deepEqual(fake.closeReasons, ["explicit_cleanup"]);
+		assert.equal(fake.calls[fake.calls.indexOf("backend-close") - 1], "teardown");
 		fake.exit.resolve({ status: null, signal: "SIGHUP" });
 		fake.hostExit.resolve({ status: null, signal: "SIGHUP" });
 		await assert.rejects(attempt, (error: unknown) => {

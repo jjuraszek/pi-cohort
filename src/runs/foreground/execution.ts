@@ -916,7 +916,7 @@ async function runOwnedSync(
 						shared,
 					});
 				} catch (error) {
-					unretryable = error instanceof PiRuntimeLaunchError || error instanceof ExternalStartDeadlineError;
+					unretryable = error instanceof PiRuntimeLaunchError || error instanceof ExternalStartDeadlineError || error instanceof ExternalSurfaceLostError;
 					if (isInterruptedExternalAttemptError(error)) {
 						const code = externalExecutionDiagnosticCode(error);
 						result = {

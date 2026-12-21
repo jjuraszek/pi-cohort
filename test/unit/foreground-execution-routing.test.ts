@@ -490,21 +490,25 @@ describe("runSync external start deadline", () => {
 		assert.equal(h.ownerOptions[0].startDeadlineMs, expected);
 	});
 
-	for (const fallbackModels of [undefined, ["two/model"]]) {
-		it(`fails the child without another model attempt (${fallbackModels ? "remaining candidates" : "single candidate"})`, async () => {
+	for (const { error, fallbackModels } of [
+		{ error: new ExternalStartDeadlineError(deadlineError), fallbackModels: undefined },
+		{ error: new ExternalStartDeadlineError(deadlineError), fallbackModels: ["two/model"] },
+		{ error: new ExternalSurfaceLostError("External execution backend disconnected.\nProcess termination could not be confirmed; manual cleanup may be required."), fallbackModels: ["two/model"] },
+	]) {
+		it(`fails the child on ${error.constructor.name} without another model attempt (${fallbackModels ? "remaining candidates" : "single candidate"})`, async () => {
 			const h = dependencies(externalSelection);
 			h.deps.runExternalAttempt = async input => {
 				h.attempts.push(input);
-				throw new ExternalStartDeadlineError(deadlineError);
+				throw error;
 			};
 			const output = await runSync("/runtime", [makeAgent("worker", { model: "one/model", fallbackModels })], "worker", "Task", {
 				runId: "start-deadline-failure", acceptance: noAcceptance,
 				controlConfig: resolveControlConfig(undefined, { startDeadlineMs: 1000 }),
 			}, h.deps);
 			assert.equal(output.exitCode, 1);
-			assert.equal(output.error, deadlineError);
+			assert.equal(output.error, error.message);
 			assert.equal(output.interrupted, undefined);
-			assert.equal(h.attempts.length, 1, "a start-deadline failure must not start a fallback model");
+			assert.equal(h.attempts.length, 1);
 			assert.deepEqual(output.attemptedModels, ["one/model"]);
 			assert.equal(h.nativeCalls(), 0);
 			assert.deepEqual(h.finishes, ["retained"]);

@@ -24,6 +24,11 @@ export class ChildHostLeaseError extends Error {
 		backend_disconnected: "External backend disconnected before host became ready",
 	} as const;
 
+	static readonly duringAttempt = {
+		surface_closed: "External execution surface closed unexpectedly",
+		backend_disconnected: "External execution backend disconnected",
+	} as const;
+
 	constructor(kind: ChildHostLeaseError["kind"], message: string) {
 		super(message);
 		this.name = "ChildHostLeaseError";
@@ -174,7 +179,13 @@ export async function createChildHostController(options: ChildHostControllerOpti
 					if (event.type === "exited") resolveHostExit({ status: event.status, signal: event.signal });
 					if (closed || teardown) continue;
 					if (event.type !== "exited" && event.type !== "surface_closed" && event.type !== "backend_disconnected") continue;
-					if (!ready) fail(new ChildHostLeaseError(event.type, ChildHostLeaseError.beforeReady[event.type]));
+					if (!ready) {
+						fail(new ChildHostLeaseError(event.type, ChildHostLeaseError.beforeReady[event.type]));
+					} else if (active && !pendingShutdown && event.type !== "exited") {
+						const pending = active;
+						active = undefined;
+						pending.reject(new ChildHostLeaseError(event.type, ChildHostLeaseError.duringAttempt[event.type]));
+					}
 				}
 			} catch { /* Missing exit evidence remains unconfirmed. */ }
 		})();

@@ -160,7 +160,9 @@ shutdown_host -> shutdown_ack
 Every message is correlated by `runId` and `childId`; attempt messages also carry
 one non-reusable `attemptId`. Protocol frames and environments are never logged.
 
-Before `host_ready`, a matching host `exited` or `surface_closed` event or a backend-wide `backend_disconnected` event fails startup immediately. The owner releases the observer without requesting a close. `finish("retained")` returns `{ handle, retained: true }` without waiting for the host. Unless the host exit was confirmed, the startup error includes the manual cleanup warning.
+Before `host_ready`, a matching host `exited` or `surface_closed` event or a backend-wide `backend_disconnected` event fails startup immediately. During an active attempt, an unexpected matching `surface_closed` or a backend disconnect fails the attempt immediately without trying another model. A matching `exited` alone does not end the attempt. Once the owner starts interruption, cleanup, or normal finish, pane closure and backend disconnect no longer interrupt waits for shutdown or exit evidence.
+
+On either startup or active lease loss, the owner releases the observer without requesting a close. `finish("retained")` returns `{ handle, retained: true }` without waiting for the host. The error includes the manual cleanup warning unless the host exited before readiness.
 
 For an accepted interruption, the execution owner sends child shutdown regardless of terminal classification, observes child exit, and requests host shutdown before the attempt resolves or rejects. Cleanup is one-shot. Two absolute budgets use `controlTimeoutMs` (default 30,000 ms): the graceful budget starts at accepted interruption and covers abort, terminal observation, and child/host shutdown and exit; at most one additional fallback budget covers forced cleanup, remaining exit observation, and resource disposal. The default coordinator wait is bounded to 60,000 ms; later awaits and `finish()` do not restart either budget. A stalled or rejected graceful shutdown uses `close(handle, "explicit_cleanup")` at most once within the fallback budget. Late completion cannot rewrite the settled result.
 
