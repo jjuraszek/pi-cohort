@@ -45,6 +45,8 @@ interface PersistedStatus {
 		id: string;
 		agent: string;
 		status: string;
+		task?: string;
+		executionSurface?: PersistedResult["results"][number]["executionSurface"];
 		tokens?: TokenUsage;
 		modelAttempts?: ModelAttempt[];
 		acceptance?: { status?: string };
@@ -560,7 +562,8 @@ describe("detached external orchestration through serialized runner config", () 
 		const fixture = launchRun("interrupt", [step("worker", "WAIT-FOR-INTERRUPT")]);
 		await waitFor(() => fixture.trace().some(event => event.type === "ready"), fixture, "scripted Pi ready marker");
 		await new Promise(resolve => setTimeout(resolve, 100));
-		const targetId = fixture.status().runId;
+		const liveStatus = fixture.status();
+		const targetId = liveStatus.runId;
 		fs.writeFileSync(path.join(fixture.asyncDir, `interrupt-request-${targetId}.json`), JSON.stringify({ targetId, requestedAt: Date.now() }));
 		process.kill(fixture.child.pid!, "SIGUSR2");
 		const result = await waitForResult(fixture);
@@ -568,6 +571,9 @@ describe("detached external orchestration through serialized runner config", () 
 		assert.equal(result.state, "paused");
 		assert.equal(result.results[0]?.executionSurface?.retained, true);
 		assert.equal(result.results[0]?.executionSurface?.handle?.metadata?.fixture, "detached-package");
+		assert.equal(liveStatus.steps[0].status, "running");
+		assert.equal(liveStatus.steps[0].task, "WAIT-FOR-INTERRUPT");
+		assert.deepEqual(liveStatus.steps[0].executionSurface, { handle: result.results[0].executionSurface.handle });
 		assert.equal(fixture.status().state, "paused");
 		assertOwnerLifecycle(fixture.trace(), 1, 0, 1);
 		assert.equal(fixture.trace().filter(event => event.type === "abort").length, 1);
