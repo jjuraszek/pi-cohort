@@ -15,6 +15,7 @@ import {
 	writeArtifact,
 	writeMetadata,
 } from "../../shared/artifacts.ts";
+import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import {
 	type ArtifactPaths,
 	type ControlEvent,
@@ -965,6 +966,7 @@ async function runOwnedSync(
 		const result = lastResult ?? failedResult(agentName, task, "Subagent did not produce a result.");
 
 		let postLoopError: unknown;
+		let externalMetadata: { metadataPath: string; payload: object } | undefined;
 		let preservedAt: string | undefined;
 		let notPreservedReason = "artifact output disabled";
 		try {
@@ -997,7 +999,8 @@ async function runOwnedSync(
 					}
 				}
 				if (options.artifactConfig?.includeMetadata !== false) {
-					writeMetadata(artifactPathsResult.metadataPath, {
+					const { metadataPath } = artifactPathsResult;
+					const payload = {
 						runId: options.runId,
 						agent: agentName,
 						task,
@@ -1012,7 +1015,10 @@ async function runOwnedSync(
 						skills: result.skills,
 						skillsWarning: result.skillsWarning,
 						timestamp: Date.now(),
-					});
+						...(externalOwner ? { executionSurface: { handle: externalOwner.surface } } : {}),
+					};
+					writeMetadata(metadataPath, payload);
+					if (externalOwner) externalMetadata = { metadataPath, payload };
 				}
 
 				if (options.maxOutput) {
@@ -1053,24 +1059,30 @@ async function runOwnedSync(
 		}
 
 		if (externalOwner) {
+			const recordExternalFailure = (phase: "finish" | "cleanup") => {
+				const message = safeExternalFailure(phase);
+				result.exitCode = 1;
+				result.error = result.error ? `${result.error}\n${message}` : message;
+			};
 			const delivered = !postLoopError && result.exitCode === 0 && !result.error && !result.interrupted;
 			try {
-				const surface = await externalOwner.finish(delivered ? "delivered" : "retained");
-				result.executionSurface = surface;
+				result.executionSurface = await externalOwner.finish(delivered ? "delivered" : "retained");
 			} catch {
-				result.exitCode = 1;
-				result.error = result.error
-					? `${result.error}\n${safeExternalFailure("finish")}`
-					: safeExternalFailure("finish");
+				recordExternalFailure("finish");
 				result.executionSurface = { handle: externalOwner.surface, retained: true };
 			}
-			if (postLoopError) {
-				result.exitCode = 1;
-				const safeMessage = safeExternalFailure("cleanup");
-				result.error = result.error
-					? `${result.error}\n${safeMessage}`
-					: safeMessage;
-				result.executionSurface ??= { handle: externalOwner.surface, retained: true };
+			if (postLoopError) recordExternalFailure("cleanup");
+			if (externalMetadata) {
+				try {
+					writeAtomicJson(externalMetadata.metadataPath, {
+						...externalMetadata.payload,
+						executionSurface: result.executionSurface,
+						exitCode: result.exitCode,
+						error: result.error,
+					});
+				} catch {
+					recordExternalFailure("cleanup");
+				}
 			}
 		}
 

@@ -311,7 +311,7 @@ describe("async status helpers", () => {
 				pid: 12345,
 				startedAt: 100,
 				lastUpdate: 100,
-				steps: [{ agent: "scout", status: "running", startedAt: 100 }],
+				steps: [{ agent: "scout", backend: "native", status: "running", startedAt: 100 }],
 			});
 
 			const active = listAsyncRuns(root, {
@@ -324,6 +324,8 @@ describe("async status helpers", () => {
 			const failed = listAsyncRuns(root, { states: ["failed"], resultsDir, reconcile: false });
 			assert.equal(failed[0]?.id, "run-stale");
 			assert.equal(failed[0]?.steps[0]?.status, "failed");
+			const repaired = JSON.parse(fs.readFileSync(path.join(asyncDir, "status.json"), "utf8"));
+			assert.equal("executionSurface" in repaired.steps[0], false);
 			assert.equal(fs.existsSync(path.join(resultsDir, "run-stale.json")), true);
 			assert.match(fs.readFileSync(path.join(asyncDir, "events.jsonl"), "utf-8"), /repaired_stale/);
 		} finally {

@@ -106,7 +106,7 @@ import {
 	type ExternalExecution,
 } from "../shared/external-execution.ts";
 import { runExternalBackgroundAttempt } from "./external-attempt.ts";
-import type { ExecutionSurfaceResult } from "../../shared/types.ts";
+import type { ExecutionSurfaceResult, ExecutionSurfaceState } from "../../shared/types.ts";
 
 type ExternalFailurePhase = "startup" | "attempt" | "output persistence" | "finish";
 
@@ -776,7 +776,7 @@ function writeRunLog(
 /** Internal context for one detached-runner leaf. */
 export interface SingleStepContext {
 	childId: string;
-	onBackend?: (backend: ChildBackend, task: string) => void;
+	onBackend?: (backend: ChildBackend, task: string, executionSurface?: ExecutionSurfaceState) => void;
 	isStopping?: () => boolean;
 	parentPath?: NestedPathEntry[];
 	jobCwd?: string;
@@ -965,6 +965,7 @@ async function runSingleStepAttempts(
 		ctx.registerInterrupt?.(() => interruptController.abort());
 
 		try {
+			ctx.onBackend?.("external", taskForCompletionGuard, { handle: externalOwner.surface });
 			for (let index = 0; index < candidates.length; index++) {
 				if (stopped() || interruptController.signal.aborted) {
 					finalResult = { ...paused(), stderr: "", messages: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 }, finalOutput: "" };
@@ -1341,6 +1342,7 @@ async function runSingleStepAttempts(
 	let acceptanceCanFailRun = false;
 	let effectiveFinalExitCode = resolvedOutput.saveError ? 1 : finalResult?.exitCode ?? 1;
 	let effectiveFinalError = finalResult?.error;
+	let externalMetadata: { metadataPath: string; payload: object } | undefined;
 	let preservedAt: string | undefined;
 	let notPreservedReason = "artifact output disabled";
 	if (resolvedOutput.saveError) {
@@ -1383,21 +1385,21 @@ async function runSingleStepAttempts(
 			}
 		}
 		if (ctx.artifactConfig?.includeMetadata !== false) {
-			fs.writeFileSync(
-				artifactPaths.metadataPath,
-				JSON.stringify({
-					runId: ctx.id,
-					agent: step.agent,
-					task,
-					exitCode: effectiveFinalExitCode,
-					model: finalResult?.model,
-					attemptedModels: attemptedModels.length > 0 ? attemptedModels : undefined,
-					modelAttempts,
-					skills: step.skills,
-					timestamp: Date.now(),
-				}, null, 2),
-				"utf-8",
-			);
+			const { metadataPath } = artifactPaths;
+			const payload = {
+				runId: ctx.id,
+				agent: step.agent,
+				task,
+				exitCode: effectiveFinalExitCode,
+				model: finalResult?.model,
+				attemptedModels: attemptedModels.length > 0 ? attemptedModels : undefined,
+				modelAttempts,
+				skills: step.skills,
+				timestamp: Date.now(),
+				...(externalOwner ? { executionSurface: { handle: externalOwner.surface } } : {}),
+			};
+			fs.writeFileSync(metadataPath, JSON.stringify(payload, null, 2), "utf-8");
+			if (externalOwner) externalMetadata = { metadataPath, payload };
 		}
 	}
 	} catch (error) {
@@ -1406,6 +1408,11 @@ async function runSingleStepAttempts(
 		effectiveFinalError = effectiveFinalError ? `${effectiveFinalError}\n${message}` : message;
 	}
 
+	const recordExternalFailure = (phase: "output persistence" | "finish", error: unknown) => {
+		const message = safeExternalFailure(phase, error);
+		effectiveFinalExitCode = 1;
+		effectiveFinalError = effectiveFinalError ? `${effectiveFinalError}\n${message}` : message;
+	};
 	const outputBeforeExternalFinalization = outputForSummary;
 	let externalOutputPersisted = false;
 	// Native runs have runPiStreaming write outputFile live; external runs persist it
@@ -1415,25 +1422,30 @@ async function runSingleStepAttempts(
 			fs.writeFileSync(ctx.outputFile, outputForSummary, "utf-8");
 			externalOutputPersisted = true;
 		} catch (error) {
-			const message = safeExternalFailure("output persistence", error);
-			effectiveFinalExitCode = 1;
-			effectiveFinalError = effectiveFinalError ? `${effectiveFinalError}\n${message}` : message;
+			recordExternalFailure("output persistence", error);
 		}
-	}
 
-	// Finish only after core finalization, retaining every failed external leaf.
-	if (externalOwner) {
+		// Finish only after core finalization, retaining every failed external leaf.
 		const isDelivered = effectiveFinalExitCode === 0 && !acceptanceCanFailRun && !finalResult?.interrupted;
 		let finishResult: Awaited<ReturnType<ExternalExecution["finish"]>>;
 		try {
 			finishResult = await externalOwner.finish(isDelivered ? "delivered" : "retained");
 		} catch (error) {
-			const message = safeExternalFailure("finish", error);
-			effectiveFinalExitCode = 1;
-			effectiveFinalError = effectiveFinalError ? `${effectiveFinalError}\n${message}` : message;
+			recordExternalFailure("finish", error);
 			finishResult = { handle: externalOwner.surface, retained: true };
 		}
 		executionSurface = { handle: finishResult.handle, retained: finishResult.retained };
+		if (externalMetadata) {
+			try {
+				writeAtomicJson(externalMetadata.metadataPath, {
+					...externalMetadata.payload,
+					executionSurface,
+					exitCode: effectiveFinalExitCode,
+				});
+			} catch (error) {
+				recordExternalFailure("output persistence", error);
+			}
+		}
 	}
 
 	if (step.outputMode === "file-only"
@@ -1454,9 +1466,7 @@ async function runSingleStepAttempts(
 		try {
 			fs.writeFileSync(ctx.outputFile, outputForSummary, "utf-8");
 		} catch (error) {
-			const message = safeExternalFailure("output persistence", error);
-			effectiveFinalExitCode = 1;
-			effectiveFinalError = effectiveFinalError ? `${effectiveFinalError}\n${message}` : message;
+			recordExternalFailure("output persistence", error);
 		}
 	}
 
@@ -1802,11 +1812,12 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 		writeAtomicJson(statusPath, statusPayload);
 		emitNestedSelfEvent(statusPayload.state === "running" || statusPayload.state === "queued" ? "subagent.nested.updated" : "subagent.nested.completed");
 	};
-	const publishBackend = (index: number, backend: ChildBackend, task: string): void => {
+	const publishBackend = (index: number, backend: ChildBackend, task: string, executionSurface?: ExecutionSurfaceState): void => {
 		const step = statusPayload.steps[index];
-		if (step.backend === backend && step.task === task) return;
+		if (step.backend === backend && step.task === task && (executionSurface === undefined || step.executionSurface === executionSurface)) return;
 		step.backend = backend;
 		step.task = task;
+		if (executionSurface !== undefined) step.executionSurface = executionSurface;
 		writeStatusPayload();
 	};
 	const markDynamicGraphGroup = (stepIndex: number, status: "completed" | "failed" | "running", error?: string, acceptance?: import("../../shared/types.ts").AcceptanceLedger): void => {
@@ -2317,7 +2328,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				writeStatusPayload();
 				appendJsonl(eventsPath, JSON.stringify({ type: "subagent.step.started", ts: taskStartTime, runId: id, stepIndex: fi, agent: task.agent }));
 				const singleResult = await runSingleStep(task, {
-					onBackend: (backend, task) => publishBackend(fi, backend, task),
+					onBackend: (backend, task, executionSurface) => publishBackend(fi, backend, task, executionSurface),
 					childId: statusPayload.steps[fi].id!,
 					isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[fi].id!)?.stopRequested === true,
 					parentPath: config.nestedSelf?.path,
@@ -2359,6 +2370,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 				statusPayload.steps[fi].structuredOutputPath = singleResult.structuredOutputPath;
 				statusPayload.steps[fi].structuredOutputSchemaPath = singleResult.structuredOutputSchemaPath;
 				statusPayload.steps[fi].acceptance = singleResult.acceptance;
+				statusPayload.steps[fi].executionSurface = singleResult.executionSurface;
 				statusPayload.lastUpdate = taskEndTime;
 				writeStatusPayload();
 				appendJsonl(eventsPath, JSON.stringify({
@@ -2619,7 +2631,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 						const { taskForRun, taskCwd } = prepareParallelTaskRun(task, cwd, worktreeSetup, taskIdx, groupCwd);
 
 						const singleResult = await runSingleStep(taskForRun, {
-							onBackend: (backend, task) => publishBackend(fi, backend, task),
+							onBackend: (backend, task, executionSurface) => publishBackend(fi, backend, task, executionSurface),
 							childId: statusPayload.steps[fi].id!,
 							isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[fi].id!)?.stopRequested === true,
 							parentPath: config.nestedSelf?.path,
@@ -2664,6 +2676,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 						statusPayload.steps[fi].structuredOutputPath = singleResult.structuredOutputPath;
 						statusPayload.steps[fi].structuredOutputSchemaPath = singleResult.structuredOutputSchemaPath;
 						statusPayload.steps[fi].acceptance = singleResult.acceptance;
+						statusPayload.steps[fi].executionSurface = singleResult.executionSurface;
 						statusPayload.lastUpdate = taskEndTime;
 						writeStatusPayload();
 
@@ -2793,7 +2806,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			}));
 
 			const singleResult = await runSingleStep(seqStep, {
-				onBackend: (backend, task) => publishBackend(flatIndex, backend, task),
+				onBackend: (backend, task, executionSurface) => publishBackend(flatIndex, backend, task, executionSurface),
 				childId: statusPayload.steps[flatIndex].id!,
 				isStopping: () => statusPayload.stopping === true || children.get(statusPayload.steps[flatIndex].id!)?.stopRequested === true,
 				parentPath: config.nestedSelf?.path,
@@ -2866,6 +2879,7 @@ async function runSubagent(config: SubagentRunConfig): Promise<void> {
 			statusPayload.steps[flatIndex].structuredOutputPath = singleResult.structuredOutputPath;
 			statusPayload.steps[flatIndex].structuredOutputSchemaPath = singleResult.structuredOutputSchemaPath;
 			statusPayload.steps[flatIndex].acceptance = singleResult.acceptance;
+			statusPayload.steps[flatIndex].executionSurface = singleResult.executionSurface;
 			updateCompletedUsage(statusPayload);
 			statusPayload.lastUpdate = stepEndTime;
 			writeStatusPayload();

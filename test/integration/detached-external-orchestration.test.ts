@@ -9,7 +9,7 @@ import { afterEach, describe, test } from "node:test";
 import { createMockPi } from "../support/mock-pi.ts";
 import { forkWithParentEdit } from "../support/fork-with-parent-edit.ts";
 import type { RunnerStep } from "../../src/runs/shared/parallel-utils.ts";
-import { RUN_STATE_ROOT_DIR, type NestedRouteInfo, type ModelAttempt, type TokenUsage } from "../../src/shared/types.ts";
+import { RUN_STATE_ROOT_DIR, type ExecutionSurfaceState, type NestedRouteInfo, type ModelAttempt, type TokenUsage } from "../../src/shared/types.ts";
 import { createNestedRoute, findNestedRun, projectNestedEvents } from "../../src/runs/shared/nested-events.ts";
 import { resolveSubagentRunId } from "../../src/runs/background/run-id-resolver.ts";
 import { requestAsyncStop } from "../../src/runs/shared/stop-control.ts";
@@ -45,6 +45,8 @@ interface PersistedStatus {
 		id: string;
 		agent: string;
 		status: string;
+		task?: string;
+		executionSurface?: ExecutionSurfaceState;
 		tokens?: TokenUsage;
 		modelAttempts?: ModelAttempt[];
 		acceptance?: { status?: string };
@@ -243,6 +245,8 @@ describe("detached external orchestration through serialized runner config", () 
 			assert.match(result.results[0]?.output ?? "", /reply:SINGLE/);
 			assert.equal(fs.readFileSync(path.join(fixture.asyncDir, "output-0.log"), "utf8"), result.results[0]?.output);
 			assert.equal(result.results[0]?.executionSurface?.handle?.metadata?.fixture, "detached-package");
+			assert.equal(result.results[0].executionSurface.retained, false);
+			assert.deepEqual(fixture.status().steps[0].executionSurface, result.results[0].executionSurface);
 			assertOwnerLifecycle(fixture.trace(), 1, 1, 1);
 			assert.equal(fixture.trace().filter(event => event.type === "attempt-start").length, 1);
 		});
@@ -312,6 +316,10 @@ describe("detached external orchestration through serialized runner config", () 
 		assert.equal(result.results.length, 2);
 		assert.match(result.results[0]?.output ?? "", /reply:PARALLEL left/);
 		assert.match(result.results[1]?.output ?? "", /reply:PARALLEL right/);
+		const { steps } = fixture.status();
+		assert.equal("executionSurface" in steps[0], false);
+		assert.equal(result.results[1].executionSurface?.retained, false);
+		assert.deepEqual(steps[1].executionSurface, result.results[1].executionSurface);
 		const trace = fixture.trace();
 		assertOwnerLifecycle(trace, 1, 1, 1);
 		const externalStart = trace.find(event => event.type === "attempt-start");
@@ -342,12 +350,17 @@ describe("detached external orchestration through serialized runner config", () 
 		], {
 			mode: "chain",
 			dynamicFanoutMaxItems: 2,
-			barrier: { participants: 2, taskPrefix: "DYNAMIC-REVIEW " },
+			barrier: { participants: 3, taskPrefix: "DYNAMIC-REVIEW " },
 		});
 		fs.writeFileSync(path.join(os.tmpdir(), `dynamic-schema-${process.pid}.json`), JSON.stringify(producerSchema));
+		await waitFor(() => fs.readdirSync(fixture.barrierDir!).length === 2, fixture, "both reviewers at the barrier");
+		const liveReviews = fixture.status().steps.slice(1);
+		fs.writeFileSync(path.join(fixture.barrierDir!, "observer.ready"), "");
 		const result = await waitForResult(fixture);
 		assert.equal(result.success, true);
 		assert.equal(result.results.length, 3);
+		assert.deepEqual(liveReviews.map(step => step.executionSurface), result.results.slice(1).map(child => ({ handle: child.executionSurface!.handle })));
+		assert.deepEqual(fixture.status().steps.slice(1).map(step => step.executionSurface), liveReviews.map(step => ({ ...step.executionSurface, retained: false })));
 		// The runner serializes each leaf with the fuller DynamicLeafResult shape.
 		const reviews = result.outputs?.reviews?.structured as Array<Record<string, unknown>>;
 		assert.deepEqual(reviews?.map(r => ({ item: r["item"], key: r["key"], structured: r["structured"] })), [
@@ -368,7 +381,6 @@ describe("detached external orchestration through serialized runner config", () 
 			reviewStartIndexes.every(index => index < firstReviewEndIndex),
 			"barrier must record both dynamic leaf starts before either leaf ends",
 		);
-		assert.equal(fs.readdirSync(fixture.barrierDir!).filter(file => file.endsWith(".ready")).length, 2);
 		for (const file of [`dynamic-schema-${process.pid}.json`, `dynamic-output-${process.pid}.json`]) {
 			fs.rmSync(path.join(os.tmpdir(), file), { force: true });
 		}
@@ -409,13 +421,15 @@ describe("detached external orchestration through serialized runner config", () 
 				], concurrency: 2 }], { nestedRoute: route });
 				fixtures.push(parent);
 				await waitFor(() => parent.trace().filter(event => event.type === "attempt-start").length === 2, parent, "parent children");
-				const targetId = parent.status().steps[0].id;
+				const liveSteps = parent.status().steps;
+				const targetId = liveSteps[0].id;
 				const nestedSelf = { parentRunId: name, depth: 1, path: [{ runId: name, childId: targetId }] };
 				const external = launchRun(`${name}-external`, [step("worker", "WAIT-FOR-INTERRUPT")], { nestedRoute: route, nestedSelf });
 				const nativeRun = launchRun(`${name}-native`, [step("worker", "Native descendant", { executionBackend: "native" })], { nestedRoute: route, nestedSelf, nativeMock: native });
 				fixtures.push(external, nativeRun);
 				await waitFor(() => external.trace().some(event => event.type === "attempt-start"), external, "external descendant start");
 				await waitFor(() => native.callCount() === 1, nativeRun, "native descendant start");
+				assert.equal("executionSurface" in nativeRun.status().steps[0], false);
 				await waitFor(() => projectNestedEvents(route).children.filter(child => child.id === `${name}-external` || child.id === `${name}-native`).length === 2,
 					parent, "published detached descendants");
 				if (trigger === "crash") {
@@ -443,6 +457,7 @@ describe("detached external orchestration through serialized runner config", () 
 					assert.equal((await waitForResult(late)).state, "paused");
 					assert.equal(native.callCount(), 1, "late descendants must not spawn");
 				}
+				assert.deepEqual(liveSteps.slice(0, 2).map(step => step.executionSurface?.handle.surface.id), [`${name}--worker-0`, `${name}--worker-1`]);
 			} finally {
 				for (const fixture of fixtures) {
 					if (fixture.child.exitCode === null && fixture.child.signalCode === null) {
@@ -560,7 +575,8 @@ describe("detached external orchestration through serialized runner config", () 
 		const fixture = launchRun("interrupt", [step("worker", "WAIT-FOR-INTERRUPT")]);
 		await waitFor(() => fixture.trace().some(event => event.type === "ready"), fixture, "scripted Pi ready marker");
 		await new Promise(resolve => setTimeout(resolve, 100));
-		const targetId = fixture.status().runId;
+		const liveStatus = fixture.status();
+		const targetId = liveStatus.runId;
 		fs.writeFileSync(path.join(fixture.asyncDir, `interrupt-request-${targetId}.json`), JSON.stringify({ targetId, requestedAt: Date.now() }));
 		process.kill(fixture.child.pid!, "SIGUSR2");
 		const result = await waitForResult(fixture);
@@ -568,6 +584,9 @@ describe("detached external orchestration through serialized runner config", () 
 		assert.equal(result.state, "paused");
 		assert.equal(result.results[0]?.executionSurface?.retained, true);
 		assert.equal(result.results[0]?.executionSurface?.handle?.metadata?.fixture, "detached-package");
+		assert.equal(liveStatus.steps[0].status, "running");
+		assert.equal(liveStatus.steps[0].task, "WAIT-FOR-INTERRUPT");
+		assert.deepEqual(liveStatus.steps[0].executionSurface, { handle: result.results[0].executionSurface.handle });
 		assert.equal(fixture.status().state, "paused");
 		assertOwnerLifecycle(fixture.trace(), 1, 0, 1);
 		assert.equal(fixture.trace().filter(event => event.type === "abort").length, 1);
@@ -593,7 +612,9 @@ describe("detached external orchestration through serialized runner config", () 
 		assert.equal(result.results[0]?.acceptance?.reviewResult?.status, "needs-parent-decision");
 		assert.equal(result.results[0]?.executionSurface?.retained, true);
 		assert.equal(result.results[0]?.executionSurface?.handle?.metadata?.fixture, "detached-package");
+		assert.deepEqual(fixture.status().steps[0].executionSurface, result.results[0].executionSurface);
 		assert.equal(fixture.status().steps[0]?.acceptance?.status, "rejected");
+		assert.equal(fixture.status().steps[0].task, "ACCEPTANCE-REJECT");
 		assertOwnerLifecycle(fixture.trace(), 1, 0, 1);
 	});
 });

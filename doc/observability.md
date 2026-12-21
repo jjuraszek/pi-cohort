@@ -89,7 +89,9 @@ Debug artifacts live under `{sessionDir}/subagent-artifacts/` or a user-scoped t
 - `{runId}_{agent}.jsonl`
 - `{runId}_{agent}_meta.json`
 
-Metadata records timing, usage, exit code, final model, attempted models, and fallback attempt outcomes.
+Metadata records the timestamp, exit code, final model, attempted models, and fallback attempt outcomes. Foreground metadata also includes duration and usage.
+
+For external backends, foreground and background `*_meta.json` files record the full `executionSurface.handle` before the runner finalizes the lease. After finalization, an atomic rewrite adds `executionSurface.retained` and updates the exit code and any foreground error. If the rewrite fails, the run reports a failure and the original file keeps the handle without `retained`. Native runs and runs that never acquired a lease omit `executionSurface`.
 
 Session files are stored under a per-run session directory. With `context: "fork"`, each child starts with `--session <branched-session-file>` produced from the parent's current leaf. That is a real session fork, not an injected summary.
 
@@ -107,6 +109,8 @@ Durable background records live under the pinned profile, not the temporary noti
 ```
 
 `runner.log` captures the detached runner's stdout/stderr, including startup crash stacks, and its tail is appended to stale-failure messages. `status.json` powers the widget and `subagent({ action: "status" })` output. `events.jsonl` contains wrapper events plus child Pi JSON events annotated with run and step metadata. Nested fanout status is stored as compact sidecar event/registry metadata under `<PI_CODING_AGENT_DIR>/pi-cohort/nested-subagent-events/`, with nested run records under `nested-subagent-runs/`, and merged into parent status views and result payloads; full recursive status snapshots are not embedded in parent result files. `output-<n>.log` is a live human-readable tail. Fallback information is persisted so background runs are debuggable after completion.
+
+When an external backend grants a lease, the runner writes the full handle to `status.json` at `steps[n].executionSurface.handle` before the first attempt. Model retries reuse that handle. In both `status.json` and `*_meta.json`, `executionSurface.retained` records the execution owner's cleanup outcome, not whether the surface is still open or inspectable. A failed step can report `false` if cleanup completed a close request. If `finish()` fails, the runner conservatively reports `true` even if the backend already received the close request. If the runner dies before finish settles and stale-run repair finds no matching child result, the step keeps its handle without `retained`: the surface disposition is unknown. Native steps and steps that fail before acquiring a lease omit `executionSurface`.
 
 Durable top-level and nested state, shared routes, and default sessions have no automatic age expiry. Sessions normally use a per-run directory derived from the parent session file; without one they use `<PI_CODING_AGENT_DIR>/pi-cohort/sessions/`. Explicit session bases can be outside the profile and have their own retention limits; see [configuration.md](configuration.md#defaultsessiondir).
 

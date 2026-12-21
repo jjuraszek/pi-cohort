@@ -172,7 +172,30 @@ test("background external children retain child ancestry and clear inherited num
 	}
 });
 
-for (const outcome of ["success", "artifact failure", "save and artifact failure", "interrupted", "success-terminal", "error-terminal", "failed-rate", "failed-timeout", "timeout", "busy", "uncertain-success", "uncertain-failed", "uncertain-interrupted", "close-failure", "fallback", "protocol", "pre-ready", "pre-ready-stop", "pre-ready-timeout", "busy-shutdown"] as const) {
+for (const mode of ["foreground", "background"] as const) {
+	test(`${mode} native artifact metadata omits executionSurface`, async t => {
+		const cwd = createTempDir("native-artifact-");
+		t.after(() => removeTempDir(cwd));
+		const mockPi = createMockPi();
+		mockPi.install();
+		t.after(() => mockPi.uninstall());
+		mockPi.onCall({ output: "native reply" });
+		const options = { runtime: mockPi.runtime, artifactsDir: path.join(cwd, "artifacts") };
+		const result = mode === "foreground"
+			? await runSync(cwd, [makeAgent("worker")], "worker", "Inspect", { ...options, runId: mode, executionBackend: "native" })
+			: await runSingleStep({ agent: "worker", task: "Inspect", inheritProjectContext: false, inheritSkills: false }, {
+				...options, cwd, id: mode, childId: "child", flatIndex: 0, flatStepCount: 1,
+				previousOutput: "", placeholder: "{previous}", sessionEnabled: false, outputFile: path.join(cwd, "output.log"),
+				executionBackendConfig: { protocolVersion: 1, registrations: [], userPreference: "native" },
+			});
+		assert.equal(result.exitCode, 0, result.error);
+		const metadata = JSON.parse(fs.readFileSync(result.artifactPaths!.metadataPath, "utf8"));
+		assert.equal(metadata.runId, mode);
+		assert.equal("executionSurface" in metadata, false);
+	});
+}
+
+for (const outcome of ["success", "launch failure", "finish failure", "metadata failure", "acceptance failure", "artifact failure", "save and artifact failure", "interrupted", "success-terminal", "error-terminal", "failed-rate", "failed-timeout", "timeout", "busy", "uncertain-success", "uncertain-failed", "uncertain-interrupted", "close-failure", "fallback", "protocol", "pre-ready", "pre-ready-stop", "pre-ready-timeout", "busy-shutdown"] as const) {
 test(`runSync drives one real child host surface through a registered backend (${outcome})`, unixOnly, async () => {
 	const tempDir = createTempDir("foreground-external-");
 	const binDir = path.join(tempDir, "bin");
@@ -185,7 +208,8 @@ test(`runSync drives one real child host surface through a registered backend ($
 	const hosts: ReturnType<typeof spawn>[] = [];
 	let releases = 0;
 	let closes = 0;
-	const interrupted = !["success", "artifact failure", "save and artifact failure", "fallback"].includes(outcome);
+	const outputBlocked = outcome === "artifact failure" || outcome === "save and artifact failure";
+	const interrupted = !outputBlocked && !["success", "launch failure", "finish failure", "metadata failure", "acceptance failure", "fallback"].includes(outcome);
 	const fallback = outcome === "fallback";
 	const preReady = outcome.startsWith("pre-ready");
 	const forced = outcome === "timeout" || outcome === "busy" || outcome === "close-failure" || outcome === "protocol" || outcome === "busy-shutdown" || outcome === "pre-ready-timeout";
@@ -206,6 +230,7 @@ test(`runSync drives one real child host surface through a registered backend ($
 		async detect() { return { available: true, version: "1", capabilities: ["interactive"] }; },
 		async launch(request) {
 			requests.push(request);
+			if (outcome === "launch failure") throw new Error("launch failed");
 			const host = spawn(request.command, [...request.args], {
 				cwd: request.cwd,
 				env: { ...request.environment, ...(interrupted ? { FIXTURE_MODE: outcome, FIXTURE_PID: childPidFile } : {}) },
@@ -221,7 +246,10 @@ test(`runSync drives one real child host surface through a registered backend ($
 					yield { type: "exited" as const, source: "mux" as const, timestamp: Date.now(), surface: { kind: "fixture", id: "one" }, status, signal };
 				})(),
 				async reconcile() { return []; },
-				async release() { releases++; },
+				async release() {
+					releases++;
+					if (outcome === "finish failure") throw new Error("release failed");
+				},
 			};
 		},
 		async reattach() { return { status: "gone" }; },
@@ -229,6 +257,7 @@ test(`runSync drives one real child host surface through a registered backend ($
 			if (outcome === "success") {
 				const preserved = getArtifactPaths(path.join(tempDir, "artifacts"), "external-integration", "worker");
 				assert.equal(fs.readFileSync(preserved.outputPath, "utf8"), "durable answer", "delivery persists before close");
+				assert.deepEqual(JSON.parse(fs.readFileSync(preserved.metadataPath, "utf8")).executionSurface, { handle: _handle });
 			}
 			closes++;
 			closeReasons.push(reason);
@@ -255,19 +284,19 @@ test(`runSync drives one real child host surface through a registered backend ($
 		const sessionFile = path.join(tempDir, "session.jsonl");
 		const artifactPaths = getArtifactPaths(path.join(tempDir, "artifacts"), "external-integration", "worker");
 		const outputPath = path.join(tempDir, "blocker", "report.md");
-		if (!interrupted && !fallback && outcome !== "success") fs.mkdirSync(artifactPaths.outputPath, { recursive: true });
+		if (outputBlocked) fs.mkdirSync(artifactPaths.outputPath, { recursive: true });
+		if (outcome === "metadata failure") fs.mkdirSync(artifactPaths.metadataPath, { recursive: true });
 		if (outcome === "save and artifact failure") fs.writeFileSync(path.dirname(outputPath), "not a directory");
 		const output = await runSync(tempDir, [makeAgent("worker", { completionGuard: false, ...(interrupted || fallback ? { fallbackModels: ["github-copilot/second-model"] } : {}) })], "worker", "Task", {
 			runtime: mockPi.runtime,
 			id: "12345678-0000-4000-8000-000000000000",
 			runId: "external-integration",
 			...(preReady ? { nestedRoute } : {}),
-			...(outcome === "success" ? { artifactsDir: path.join(tempDir, "artifacts"), artifactConfig: { enabled: true, includeJsonl: false, includeMetadata: false } } : {}),
-			...(!interrupted && !fallback && outcome !== "success" ? {
-				outputMode: "file-only" as const, outputPath,
+			...(!interrupted ? {
 				artifactsDir: path.dirname(artifactPaths.outputPath),
-				artifactConfig: { enabled: true, includeJsonl: false, includeMetadata: false },
+				artifactConfig: { enabled: true, includeJsonl: false, includeMetadata: !fallback },
 			} : {}),
+			...(outputBlocked ? { outputMode: "file-only" as const, outputPath } : {}),
 			executionBackend: backend.name,
 			sessionFile,
 			interruptSignal: interrupt.signal,
@@ -275,7 +304,7 @@ test(`runSync drives one real child host surface through a registered backend ($
 			parentThinking: "high",
 			parentSessionLabel: "P",
 			parentSessionId: "parent-session-id",
-			acceptance: { level: "none", reason: "integration fixture" },
+			acceptance: outcome === "acceptance failure" ? { level: "checked", criteria: ["Report results"] } : { level: "none", reason: "integration fixture" },
 		}, interrupted || fallback ? {
 			async createExternalOwner(options) {
 				owner = await createExternalExecution({ ...options, controlTimeoutMs: forced || uncertain ? 300 : 5000 }, {
@@ -373,12 +402,27 @@ test(`runSync drives one real child host surface through a registered backend ($
 			}
 			return;
 		}
+		if (!outputBlocked && !fallback && outcome !== "metadata failure") {
+			const metadata = JSON.parse(fs.readFileSync(artifactPaths.metadataPath, "utf8"));
+			assert.equal(metadata.exitCode, output.exitCode);
+			assert.equal(metadata.error, output.error);
+			assert.deepEqual(metadata.executionSurface, output.executionSurface);
+			if (outcome === "launch failure") {
+				assert.equal(output.error, "External execution startup failed");
+				assert.equal("executionSurface" in metadata, false);
+				return;
+			}
+		}
 		if (fallback) {
+			assert.equal(fs.existsSync(artifactPaths.metadataPath), false);
 			assert.equal(output.modelAttempts?.length, 2);
 			assert.deepEqual(output.modelAttempts?.map(attempt => attempt.success), [false, true]);
 		}
 		assert.equal(output.exitCode, outcome === "success" || fallback ? 0 : 1, output.error);
 		if (outcome === "success" || fallback) assert.equal(output.finalOutput, "durable answer");
+		else if (outcome === "finish failure") assert.equal(output.error, "External execution finish failed");
+		else if (outcome === "acceptance failure") assert.match(output.error ?? "", /^Acceptance rejected/);
+		else if (outcome === "metadata failure") assert.equal(output.error, "External execution cleanup failed");
 		else {
 			let writeMessage = "";
 			try { fs.writeFileSync(artifactPaths.outputPath, "durable answer", "utf8"); }
@@ -405,7 +449,7 @@ test(`runSync drives one real child host surface through a registered backend ($
 		assert.deepEqual(JSON.parse(sessionEntry.parentPath).at(-1), { runId: "external-integration", childId: output.id, stepIndex: 0, agent: "worker" });
 		assert.deepEqual(requests[0].awareness, { title: "worker" });
 		assert.equal(releases, 1);
-		assert.equal(closes, outcome === "success" || fallback ? 1 : 0);
+		assert.equal(closes, outcome === "success" || outcome === "finish failure" || fallback ? 1 : 0);
 		const saved = fs.readFileSync(sessionFile, "utf8");
 		assert.ok(saved.includes("durable answer"));
 		if (fallback) {

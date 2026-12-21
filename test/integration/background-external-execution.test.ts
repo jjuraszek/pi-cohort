@@ -580,7 +580,7 @@ test(`runSingleStep retains the surface after an external ${failure} failure`, u
 });
 }
 
-for (const failure of ["backend launch", "disconnect before host_ready", "disconnect after host_ready"] as const) test(`runSingleStep records no attempt after external startup failure: ${failure}`, unixOnly, async t => {
+for (const failure of ["backend launch", "live status write", "disconnect before host_ready", "disconnect after host_ready"] as const) test(`runSingleStep records no attempt after external startup failure: ${failure}`, unixOnly, async t => {
 	const tempDir = createTempDir("bg-runner-startup-");
 	const binDir = path.join(tempDir, "bin");
 	const argsPath = path.join(tempDir, "pi-args.json");
@@ -591,6 +591,7 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 	const requests: ExecutionSurfaceRequest[] = [];
 	const hosts: ReturnType<typeof spawn>[] = [];
 	const launchFailed = failure === "backend launch";
+	const publishFailed = failure === "live status write";
 	const afterReady = failure === "disconnect after host_ready";
 	let hostSocket: net.Socket | undefined;
 	let closedBeforeControl = false;
@@ -606,10 +607,11 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 			return this;
 		});
 	}
-	const lifecycle: BackendLifecycle = { releases: 0, closes: 0, launchError: launchFailed ? startupSecret : undefined };
+	const closeReasons: string[] = [];
+	const lifecycle: BackendLifecycle = { releases: 0, closes: 0, launchError: launchFailed ? startupSecret : undefined, onClose: reason => closeReasons.push(reason) };
 	const backendName = `fake-bg-runner-startup-${process.pid}`;
 	const backend = makeBackend(backendName, binDir, requests, hosts, lifecycle);
-	const dispose = registerExecutionBackend(launchFailed ? backend : {
+	const dispose = registerExecutionBackend(launchFailed || publishFailed ? backend : {
 		...backend,
 		launch: request => backend.launch({ ...request, command: process.execPath, args: ["-e", `
 			const { socketPath, runId, childId } = JSON.parse(require("node:fs").readFileSync(process.env.PI_COHORT_CHILD_HOST_CONFIG, "utf8"));
@@ -636,6 +638,9 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 			cwd: tempDir,
 			sessionEnabled: true,
 			id: "bg-runner-startup", childId: "child-startup",
+			onBackend(_backend, _task, surface) {
+				if (publishFailed && surface) throw new Error("status write failed");
+			},
 			flatIndex: 0,
 			flatStepCount: 1,
 			outputFile: path.join(tempDir, "output-0.log"),
@@ -655,6 +660,12 @@ for (const failure of ["backend launch", "disconnect before host_ready", "discon
 			assert.equal(result.executionSurface, undefined);
 			assert.equal(lifecycle.releases, 0);
 			assert.equal(lifecycle.closes, 0);
+		} else if (publishFailed) {
+			assert.equal(result.error, "External execution attempt failed");
+			// The unused host cannot acknowledge shutdown before host_ready.
+			assert.deepEqual(closeReasons, ["explicit_cleanup"]);
+			assert.equal(result.executionSurface?.retained, false);
+			assert.equal(lifecycle.releases, 1);
 		} else {
 			assert.match(result.error ?? "", /^External execution attempt failed/);
 			assert.doesNotMatch(result.error ?? "", /child host disconnected/);
@@ -795,8 +806,8 @@ test("runSingleStep retains an external leaf when its async output file cannot b
 	});
 });
 
-test("runSingleStep retains external leaves when artifact writes or finish fail", unixOnly, async t => {
-	for (const target of ["output", "metadata", "child-failure", "finish-failure"] as const) await t.test(target, async () => {
+test("runSingleStep preserves the external disposition when artifact writes or finish fail", unixOnly, async t => {
+	for (const target of ["output", "metadata", "child-failure", "finish-failure", "rewrite"] as const) await t.test(target, async t => {
 		const tempDir = createTempDir(`bg-runner-artifact-${target}-`);
 		const binDir = path.join(tempDir, "bin");
 		const argsPath = path.join(tempDir, "pi-args.json");
@@ -812,6 +823,17 @@ test("runSingleStep retains external leaves when artifact writes or finish fail"
 		const hosts: ReturnType<typeof spawn>[] = [];
 		const lifecycle: BackendLifecycle = { releases: 0, closes: 0 };
 		if (target === "finish-failure") lifecycle.releaseError = "SENTINEL_FINISH_SECRET";
+		const rename = fs.renameSync;
+		let rewrites = 0;
+		const hook = t.mock.method(fs, "renameSync", (from, to) => {
+			if (to === artifactPaths.metadataPath) {
+				rewrites++;
+				if (target === "rewrite") throw new Error("private rename failure");
+			}
+			return rename(from, to);
+		});
+		syncBuiltinESMExports();
+		t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
 		const backendName = `fake-bg-runner-artifact-${target}-${process.pid}`;
 		const dispose = registerExecutionBackend(makeBackend(backendName, binDir, requests, hosts, lifecycle));
 		const savedPath = process.env.PATH;
@@ -863,10 +885,21 @@ test("runSingleStep retains external leaves when artifact writes or finish fail"
 				assert.ok(!result.output.includes("Output saved to:"));
 			}
 			assert.ok(result.error, "artifact write failure must produce a controlled failed result");
-			assert.equal(result.executionSurface?.retained, true);
+			if (target === "output" || target === "metadata") assert.equal(rewrites, 0);
+			else {
+				assert.equal(rewrites, 1);
+				const metadata = JSON.parse(fs.readFileSync(artifactPaths.metadataPath, "utf8"));
+				assert.equal(metadata.exitCode, target === "rewrite" ? 0 : 1);
+				assert.deepEqual(metadata.executionSurface, target === "rewrite" ? { handle: result.executionSurface.handle } : result.executionSurface);
+			}
+			if (target === "rewrite") {
+				assert.equal(result.error, "External execution output persistence failed");
+				assert.equal(fs.readdirSync(artifactsDir).some(file => file.endsWith(".tmp")), false);
+			}
+			assert.equal(result.executionSurface?.retained, target !== "rewrite");
 			assert.equal(result.executionSurface?.handle.backend, backendName);
 			assert.equal(lifecycle.releases, 1);
-			assert.equal(lifecycle.closes, target === "finish-failure" ? 1 : 0);
+			assert.equal(lifecycle.closes, target === "finish-failure" || target === "rewrite" ? 1 : 0);
 			assert.equal(requests.length, 1);
 			assert.equal(fixtureInvocationCount(argsPath), 1, "must not fall back to native execution");
 		} finally {
@@ -908,8 +941,9 @@ test("accepted interruption repeats retained finish without more cleanup", unixO
 	}
 });
 
-for (const mode of ["sequential", "static", "dynamic", "user-abort"] as const) {
-	test(`runner persists mixed completed and warning-paused children for ${mode}`, unixOnly, async () => {
+for (const mode of ["sequential", "static", "dynamic", "user-abort", "launch", "publish", "finish"] as const) {
+	const failure = mode === "launch" || mode === "publish" || mode === "finish";
+	test(failure ? `runner persists surface disposition after ${mode} failure` : `runner persists mixed completed and warning-paused children for ${mode}`, unixOnly, async () => {
 		const tempDir = createTempDir("bg-runner-mixed-");
 		const binDir = path.join(tempDir, "bin");
 		fs.mkdirSync(binDir);
@@ -926,7 +960,7 @@ for (const mode of ["sequential", "static", "dynamic", "user-abort"] as const) {
 		}
 		fs.writeFileSync(path.join(binDir, "pi"), script, { mode: 0o755 });
 		const step = (task: string) => ({ agent: "worker", task, completionGuard: false, inheritProjectContext: false, inheritSkills: false, modelCandidates: ["first", "second"] });
-		const steps = mode === "user-abort" ? [step("running tool"), step("unreachable")] : mode === "sequential"
+		const steps = failure ? [step("complete")] : mode === "user-abort" ? [step("running tool"), step("unreachable")] : mode === "sequential"
 			? [step("complete"), { parallel: [step("pause-one"), step("pause-two")], concurrency: 2, failFast: true }, step("unreachable")]
 			: mode === "static" ? [{ parallel: [step("complete"), step("pause-one"), step("pause-two")], concurrency: 3, failFast: true }]
 			: [{ ...step("produce"), outputName: "items", structuredOutputSchema: { type: "object" } }, { expand: { from: { output: "items", path: "/items" }, item: "target", maxItems: 3 }, parallel: step("{target}"), collect: { as: "collected" }, concurrency: 3, failFast: true }];
@@ -934,20 +968,29 @@ for (const mode of ["sequential", "static", "dynamic", "user-abort"] as const) {
 		const configPath = path.join(tempDir, "config.json");
 		const runnerPath = path.resolve("src/runs/background/subagent-runner.ts");
 		const backendName = `mixed-${mode}`;
-		fs.writeFileSync(configPath, JSON.stringify({ id: backendName, steps, resultPath, cwd: tempDir, placeholder: "{previous}", asyncDir: tempDir, sessionDir: path.join(tempDir, "sessions"), runtime: fixtureRuntime(tempDir), executionBackends: { protocolVersion: 1, registrations: [], userPreference: backendName } }));
+		const artifactsDir = path.join(tempDir, "artifacts");
+		fs.writeFileSync(configPath, JSON.stringify({ id: backendName, steps, resultPath, artifactsDir, cwd: tempDir, placeholder: "{previous}", asyncDir: tempDir, sessionDir: path.join(tempDir, "sessions"), runtime: fixtureRuntime(tempDir), executionBackends: { protocolVersion: 1, registrations: [], userPreference: backendName } }));
 		const entryPath = path.join(tempDir, "runner.mjs");
 		fs.writeFileSync(entryPath, `import assert from "node:assert/strict"; import fs from "node:fs"; import path from "node:path"; import { spawn } from "node:child_process"; import { once } from "node:events"; import { syncBuiltinESMExports } from "node:module";
 import { registerExecutionBackend } from ${JSON.stringify(pathToFileURL(path.resolve("src/execution-backend/registry.ts")).href)};
 ${cleanupHosts.toString()}
 ${makeBackend.toString()}
-const hosts = [], requests = [], lifecycle = { releases: 0, closes: 0, suppressExitEvidence: ${mode !== "user-abort"} };
+const hosts = [], requests = [], lifecycle = {
+ releases: 0, closes: 0, suppressExitEvidence: ${!failure && mode !== "user-abort"},
+ launchError: ${mode === "launch"} && "launch failed", releaseError: ${mode === "finish"} && "release failed",
+ onClose: reason => fs.appendFileSync("close.log", reason + "\\n"),
+};
 ${mode === "user-abort" ? 'const interruptTimer = setInterval(() => { if (fs.existsSync("abort-ready")) { clearInterval(interruptTimer); fs.writeFileSync("interrupt-request-" + JSON.parse(fs.readFileSync("status.json", "utf8")).runId + ".json", JSON.stringify({ targetId: JSON.parse(fs.readFileSync("status.json", "utf8")).runId, requestedAt: Date.now() })); process.kill(process.pid, "SIGUSR2"); } }, 10);' : ''}
 registerExecutionBackend(makeBackend(${JSON.stringify(backendName)}, "", requests, hosts, lifecycle));
 const rename = fs.renameSync;
-let checkedPause = false;
+let checkedPause = false, failPublish = ${mode === "publish"};
 fs.renameSync = (from, to) => {
  if (to === ${JSON.stringify(path.join(tempDir, "status.json"))}) {
   const status = JSON.parse(fs.readFileSync(from, "utf8"));
+  if (failPublish && status.steps[0].executionSurface) {
+   failPublish = false;
+   throw new Error("status write failed");
+  }
   if (!checkedPause && status.state === "paused") {
    checkedPause = true;
    for (const host of hosts) assert.ok(host.exitCode !== null || host.signalCode !== null, "every host exits before paused publication");
@@ -972,6 +1015,29 @@ await import(${JSON.stringify(pathToFileURL(runnerPath).href)});
 			assert.equal(code, 0, stderr);
 			const result = JSON.parse(fs.readFileSync(resultPath, "utf8"));
 			const status = JSON.parse(fs.readFileSync(path.join(tempDir, "status.json"), "utf8"));
+			if (mode === "launch") {
+				assert.equal(fs.existsSync(getArtifactPaths(artifactsDir, backendName, "worker").metadataPath), false);
+			} else for (const child of result.results) {
+				if (child.skipped) continue;
+				const metadata = JSON.parse(fs.readFileSync(child.artifactPaths.metadataPath, "utf8"));
+				assert.equal(metadata.exitCode, failure ? 1 : 0);
+				assert.deepEqual(metadata.executionSurface, child.executionSurface);
+			}
+			if (failure) {
+				const [leaf] = status.steps;
+				assert.equal(leaf.status, "failed");
+				assert.equal(leaf.exitCode, 1);
+				assert.deepEqual(leaf.executionSurface, result.results[0].executionSurface);
+				if (mode === "launch") {
+					assert.equal(leaf.error, "External execution startup failed");
+					assert.equal("executionSurface" in leaf, false);
+				} else {
+					assert.equal(leaf.error, mode === "finish" ? "External execution finish failed" : "External execution attempt failed");
+					assert.equal(leaf.executionSurface.retained, mode === "finish");
+					assert.equal(fs.readFileSync(path.join(tempDir, "close.log"), "utf8"), mode === "finish" ? "delivered\n" : "explicit_cleanup\n");
+				}
+				return;
+			}
 			assert.equal(result.state, "paused", JSON.stringify(result));
 			assert.equal(result.exitCode, 0);
 			assert.equal(status.state, "paused");
@@ -989,6 +1055,7 @@ await import(${JSON.stringify(pathToFileURL(runnerPath).href)});
 				assert.equal(paused.modelAttempts.length, 1);
 				assert.equal(paused.modelAttempts[0].success, true);
 				assert.equal(status.steps[pausedIndex].status, "paused");
+				assert.deepEqual(status.steps[pausedIndex].executionSurface, paused.executionSurface);
 				assert.equal(status.steps[pausedIndex].interrupted, undefined);
 				assert.equal(status.steps[pausedIndex].error, paused.error);
 			}
