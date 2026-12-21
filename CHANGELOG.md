@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- External-backend runs now record `executionSurface` in durable background `status.json` step entries (`{ handle }` while executing and `{ handle, retained }` after finish or crash reconciliation) and in foreground and background artifact `*_meta.json` files when artifact metadata is enabled, omitting the field for native runs. (#90)
+
 ## [8.7.1] - 2026-12-21
 
 ### Fixed
