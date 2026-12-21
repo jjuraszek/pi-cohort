@@ -66,9 +66,22 @@ for (const [mode, params, count] of [
 	});
 }
 
+for (const async of [false, true]) {
+	test(`compiled dispatch (async: ${async}) refuses a PATH decoy after the executable moves`, async t => {
+		const host = compiledHost(t);
+		fs.renameSync(host.execPath, `${host.execPath}.old`);
+		const result = await host.execute({ ...first, async });
+		assert.equal(result.isError, true);
+		const message = result.content[0].text;
+		assert.ok(message.includes(host.execPath), message);
+		assert.match(message, async ? /cannot launch compiled Pi executable/i : /ENOENT/);
+		assert.equal(host.decoy.callCount(), 0);
+	});
+}
+
 // Paid: set PI_COHORT_LIVE=1 and PI_COHORT_LIVE_PROFILE to a configured Pi agent directory.
 const live = process.env.PI_COHORT_LIVE === "1" && !process.env.CI;
-function liveHost(t: TestContext, host: "pi" | "pi-bolt") {
+function liveHost(t: TestContext, host: "pi" | "pi-bolt", renameBeforeDispatch = false) {
 	const profile = process.env.PI_COHORT_LIVE_PROFILE;
 	assert.ok(profile && path.isAbsolute(profile), "Set PI_COHORT_LIVE_PROFILE to a configured Pi agent directory");
 	const { defaultProvider, defaultModel } = JSON.parse(fs.readFileSync(path.join(profile, "settings.json"), "utf8"));
@@ -101,6 +114,14 @@ Return the requested marker only. If structured output is requested, use structu
 	for (const name of host === "pi-bolt" ? ["node", "gh"] : ["gh"]) {
 		assert.equal(childProcess.spawnSync(name, ["--version"], { env }).error?.code, "ENOENT", `${name} must be unavailable`);
 	}
+	let executable = binaries.get(host)!;
+	if (renameBeforeDispatch) {
+		const source = path.join(path.dirname(fs.realpathSync.native(executable)), "pi-bin");
+		executable = path.join(root, "pi-bin");
+		fs.copyFileSync(source, executable);
+		fs.writeFileSync(path.join(root, "pi"), '#!/bin/sh\ntouch "$HOME/decoy-started"\nexit 1\n', { mode: 0o755 });
+		env.PATH = `${root}:${env.PATH}`;
+	}
 	const extension = fileURLToPath(new URL("../../src/extension/index.ts", import.meta.url));
 	const driver = path.join(root, "driver.ts");
 	fs.writeFileSync(driver, `import fs from "node:fs";
@@ -113,6 +134,7 @@ export default function (pi) {
 	} });
 	pi.on("session_start", async (_, ctx) => {
 		const params = JSON.parse(fs.readFileSync("request.json", "utf8"));
+		${renameBeforeDispatch ? `fs.renameSync(${JSON.stringify(executable)}, ${JSON.stringify(`${executable}.old`)});` : ""}
 		const result = await tool.execute("probe", params, AbortSignal.timeout(90000), undefined, ctx);
 		fs.writeFileSync("result.json", JSON.stringify(result));
 		ctx.shutdown();
@@ -122,13 +144,21 @@ export default function (pi) {
 		const resultFile = path.join(cwd, "result.json");
 		fs.rmSync(resultFile, { force: true });
 		fs.writeFileSync(path.join(cwd, "request.json"), JSON.stringify(params));
-		const run = childProcess.spawnSync(binaries.get(host)!, ["--mode", "rpc", "--no-extensions", "-e", driver],
+		const run = childProcess.spawnSync(executable, ["--mode", "rpc", "--no-extensions", "-e", driver],
 			{ cwd, env, timeout: 120000, encoding: "utf8" });
 		assert.ok(run.status === 0 && fs.existsSync(resultFile), String(run.error ?? (run.stderr + run.stdout)));
 		return JSON.parse(fs.readFileSync(resultFile, "utf8"));
 	}
-	return { cwd, dispatch };
+	return { cwd, dispatch, executable, root };
 }
+
+test("live pi-bolt rejects dispatch after renaming a disposable executable", { skip: !live }, t => {
+	const { cwd, dispatch, executable, root } = liveHost(t, "pi-bolt", true);
+	const result = dispatch({ agent: "probe", task: "Reply COHORT_OK", async: true, cwd });
+	assert.equal(result.isError, true);
+	assert.ok(result.content[0].text.includes(`Cannot launch compiled Pi executable ${executable}`), result.content[0].text);
+	assert.equal(fs.existsSync(path.join(root, "decoy-started")), false);
+});
 
 for (const name of ["pi", "pi-bolt"] as const) {
 	test(`live ${name} foreground single, parallel and structured chain`, { skip: !live }, t => {
