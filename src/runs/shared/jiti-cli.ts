@@ -74,10 +74,10 @@ const verifiedInterpreters = new Set<string>();
 function verifyBunInterpreter(execPath: string): void {
 	if (verifiedInterpreters.has(execPath)) return;
 	// A binary ignoring BUN_BE_BUN could treat the helper path as a Pi prompt.
-	const probe = spawnSync(execPath, ["--version"], {
+	const probe = spawnSync(execPath, ["--eval", "process.stdout.write('pi-cohort-bun:' + (process.versions.bun ?? ''))"], {
 		env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", windowsHide: true,
 	});
-	if (probe.error || probe.status !== 0 || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(probe.stdout.trim())) {
+	if (probe.error !== undefined || probe.status !== 0 || !/^pi-cohort-bun:\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(probe.stdout)) {
 		throw new PiRuntimeLaunchError(`Cannot run ${execPath} as a Bun interpreter with BUN_BE_BUN=1`);
 	}
 	verifiedInterpreters.add(execPath);

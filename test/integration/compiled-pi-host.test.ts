@@ -10,12 +10,12 @@ import { createChildHostController } from "../../src/execution-backend/child-hos
 import { createConformanceBackend } from "../../src/execution-backend/testkit.ts";
 import { spawnRunner } from "../../src/runs/background/async-execution.ts";
 import { createSubagentExecutor } from "../../src/runs/foreground/subagent-executor.ts";
-import { ensureJitiCliPath } from "../../src/runs/shared/jiti-cli.ts";
-import { capturePiRuntime } from "../../src/runs/shared/pi-spawn.ts";
-import { RESULTS_DIR } from "../../src/shared/types.ts";
+import { ensureJitiCliPath, getHelperScriptCommand } from "../../src/runs/shared/jiti-cli.ts";
+import { capturePiRuntime, PiRuntimeLaunchError } from "../../src/runs/shared/pi-spawn.ts";
+import { getAsyncConfigPath, RESULTS_DIR } from "../../src/shared/types.ts";
 import { createEventBus, createMockPi, createTempDir, makeAgent, makeMinimalCtx, removeTempDir } from "../support/helpers.ts";
 
-function compiledHost(t: TestContext) {
+function compiledHost(t: TestContext, { interpreter = true } = {}) {
 	const cwd = fs.realpathSync.native(createTempDir("compiled pi "));
 	const decoy = createMockPi();
 	decoy.install();
@@ -29,10 +29,11 @@ import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
-if (process.env.BUN_BE_BUN === "1") {
+if (${interpreter} && process.env.BUN_BE_BUN === "1") {
 	const [script] = process.argv.splice(1, 1);
-	if (process.argv[1] === "--version") {
-		console.log("1.4.3");
+	if (process.argv[1] === "--eval") {
+		process.versions.bun = "1.4.3";
+		eval(process.argv[2]);
 	} else {
 		if (process.platform === "win32") {
 			for (const method of ["spawn", "execFile"]) {
@@ -43,6 +44,10 @@ if (process.env.BUN_BE_BUN === "1") {
 		}
 		await import(pathToFileURL(process.argv[1]).href);
 	}
+} else if (process.argv[2] === "--version") {
+	console.log("1.10.0");
+} else if (process.argv[2] === "--eval") {
+	console.log("Error: Unknown option: --eval");
 } else if (process.argv[2] === "--export") {
 	const [, , , session, output] = process.argv;
 	if (session.endsWith("fail.jsonl")) {
@@ -84,6 +89,23 @@ if (process.env.BUN_BE_BUN === "1") {
 	const ctx = makeMinimalCtx(cwd);
 	return { cwd, execPath, decoy, execute: params => executor.execute("compiled", params, undefined, undefined, ctx) };
 }
+
+test("compiled Pi ignoring BUN_BE_BUN cannot launch helpers or publish runner config", async t => {
+	const { cwd, execPath } = compiledHost(t, { interpreter: false });
+	const runtime = { kind: "bun-binary", execPath } as const;
+	assert.throws(() => getHelperScriptCommand("helper.ts", [], runtime), PiRuntimeLaunchError);
+	const id = path.basename(cwd);
+	const spawnImpl = t.mock.fn(() => assert.fail("unexpected runner launch"));
+	assert.throws(() => spawnRunner({ runtime }, id, cwd, cwd, { spawnImpl }), PiRuntimeLaunchError);
+	assert.equal(spawnImpl.mock.callCount(), 0);
+	assert.equal(fs.existsSync(getAsyncConfigPath(id)), false);
+	if (process.platform === "win32") return;
+	const backend = createConformanceBackend();
+	await assert.rejects(createChildHostController({
+		runtime, backend, runId: "run", childId: "child", cwd, signal: AbortSignal.timeout(5_000),
+	}), PiRuntimeLaunchError);
+	assert.equal(backend.state.lastRequest, undefined);
+});
 
 const first = { agent: "worker", task: "First" };
 const second = { agent: "worker", task: "Second" };

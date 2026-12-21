@@ -228,7 +228,7 @@ describe("execution child host controller attempts", () => {
 		let releases = 0;
 		let directory = "";
 		const compiled = selectedRuntime.kind === "bun-binary";
-		if (compiled) fs.writeFileSync(selectedRuntime.execPath, '#!/bin/sh\n[ "$BUN_BE_BUN:$1" = "1:--version" ] && echo 1.4.3\n', { mode: 0o755 });
+		if (compiled) fs.writeFileSync(selectedRuntime.execPath, '#!/bin/sh\n[ "$BUN_BE_BUN:$1" = "1:--eval" ] && printf pi-cohort-bun:1.4.3\n', { mode: 0o755 });
 		const selectedBackend: ExecutionBackend = { ...backend, async launch(request) {
 			launches++;
 			if (compiled) {

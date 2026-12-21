@@ -34,16 +34,25 @@ test("compiled helpers require a successful bounded Bun probe, then recheck avai
 	const runtime = { kind: "bun-binary", execPath } as const;
 	const probe = t.mock.method(childProcess, "spawnSync", (file, args, options) => {
 		assert.equal(file, execPath);
-		assert.deepEqual(args, ["--version"]);
+		assert.deepEqual(args, ["--eval", "process.stdout.write('pi-cohort-bun:' + (process.versions.bun ?? ''))"]);
 		assert.equal(options.env.BUN_BE_BUN, "1");
-		assert.ok(options.timeout > 0 && options.timeout <= 5000);
-		return { status: 0, stdout: "1.4.3\n" };
+		assert.equal(options.timeout, 5000);
+		assert.equal(options.killSignal, "SIGKILL");
+		assert.equal(options.windowsHide, true);
+		return { status: 0, stdout: "pi-cohort-bun:1.4.3-canary.1+build" };
 	});
 	syncBuiltinESMExports();
 	t.after(() => { probe.mock.restore(); syncBuiltinESMExports(); });
 	assert.equal(isAsyncAvailable(runtime), true);
 	const suffix = "unsupported-bun";
-	for (const result of [{ status: 0, stdout: "Pi 1.10.0" }, { status: 1, stdout: "1.4.3" }, { status: null, stdout: "", error: new Error("timeout") }]) {
+	const failures = [
+		{ status: 0, stdout: "1.10.0" },
+		{ status: 0, stdout: "pi-cohort-bun:" },
+		{ status: 0, stdout: "pi-cohort-bun:1.4.3\n" },
+		{ status: 1, stdout: "pi-cohort-bun:1.4.3" },
+		{ status: null, stdout: "", error: new Error("timeout") },
+	];
+	for (const result of failures) {
 		probe.mock.mockImplementationOnce(() => result);
 		assert.throws(() => spawnRunner({ runtime }, suffix, pi.dir, pi.dir, { spawnImpl: () => assert.fail("unexpected helper launch") }),
 			error => error instanceof PiRuntimeLaunchError && error.message.includes(execPath) && error.message.includes("BUN_BE_BUN"));
@@ -55,5 +64,5 @@ test("compiled helpers require a successful bounded Bun probe, then recheck avai
 	fs.unlinkSync(execPath);
 	assert.equal(isAsyncAvailable(runtime), false);
 	assert.throws(command, PiRuntimeLaunchError);
-	assert.equal(probe.mock.callCount(), 4);
+	assert.equal(probe.mock.callCount(), failures.length + 1);
 });
