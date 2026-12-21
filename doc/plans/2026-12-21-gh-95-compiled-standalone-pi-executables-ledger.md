@@ -30,3 +30,4 @@ row 5 done | The detached runner migrates legacy fork history without the Pi SDK
 row 6 done | Doctor shows the captured runtime and available async support on both live hosts, including Pi-Bolt without Node on PATH. | Reuse the live doctor assertions in compiled-pi-host.test.ts to check runtime capture in a packed installation.
 row 7 done | Packed installs registered subagent and reloaded a backend on both live hosts, including Pi-Bolt without Node, using Ajv for detached validation. | Reuse the packed install test in compiled-pi-host.test.ts to check dependency resolution outside Pi's extension loader.
 row 9 done | The README explains Node-free installs, compiled Pi helper requirements, and how children and resumed runs stay pinned to the original compiled or Node runtime. | Reuse the Supported runtimes section in README.md to check installation and launch requirements.
+amended | 1 item(s) | Bun interpreter preflight
