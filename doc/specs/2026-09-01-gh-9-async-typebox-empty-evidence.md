@@ -1,5 +1,6 @@
 # Async runner typebox boot crash + empty-evidence acceptance rejection (gh-9)
 
+> **Superseded by:** [doc/specs/2026-12-21-gh-95-compiled-standalone-pi-executables.md](./2026-12-21-gh-95-compiled-standalone-pi-executables.md) - Fix 1: dependency promotion
 Ticket: [jjuraszek/pi-cohort#9](https://github.com/jjuraszek/pi-cohort/issues/9). One ticket, two independent defects, one spec at the reporter's explicit request. Reported on pi-cohort 5.2.0; line pointers reference commit `f071e2a`.
 
 Shared root-cause class: the detached async runner's process environment differs from pi's in-process extension environment, and 5.2.0 code assumed they match.

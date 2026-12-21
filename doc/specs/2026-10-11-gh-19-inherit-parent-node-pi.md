@@ -1,5 +1,6 @@
 # Inherit parent Node and Pi across resumable runs
 
+> **Superseded by:** [doc/specs/2026-12-21-gh-95-compiled-standalone-pi-executables.md](./2026-12-21-gh-95-compiled-standalone-pi-executables.md) - Runtime identity and capture, Launch and propagation, Publication and resume (serialized identity schema)
 **Goal:** Launch children with the originating parent's Node executable and Pi installation, and retain the identity and resume records outside routine temporary-file cleanup.
 **Amend-grant:** every later spec amendment in this flow (corrected facts, paths, verification lines, and scope, acceptance-criteria, or public-contract edits alike) applies without asking; only a redraw (changed problem statement, component added, removed, or re-bounded) still stops for you, and the grant never stands in for a spec approval.
 **Ticket:** #19 - https://github.com/jjuraszek/pi-cohort/issues/19

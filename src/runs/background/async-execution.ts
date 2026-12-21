@@ -17,8 +17,8 @@ import { injectSingleOutputInstruction, normalizeSingleOutputOverride, resolvePa
 import { buildChainInstructions, isDynamicParallelStep, isParallelStep, resolveStepBehavior, suppressProgressForReadOnlyTask, writeInitialProgressFile, type ChainStep, type ResolvedStepBehavior, type SequentialStep, type StepOverrides } from "../../shared/settings.ts";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { isDynamicRunnerGroup, isParallelGroup, type RunnerStep } from "../shared/parallel-utils.ts";
-import { getPiSpawnCommand, PiRuntimeLaunchError, type PiRuntimeIdentity } from "../shared/pi-spawn.ts";
-import { ensureJitiCliPath, resolveHostModuleAliases } from "../shared/jiti-cli.ts";
+import { formatPiRuntimeTarget, getPiSpawnCommand, type PiRuntimeIdentity } from "../shared/pi-spawn.ts";
+import { ensureJitiCliPath, getHelperScriptCommand } from "../shared/jiti-cli.ts";
 export { createJitiCliResolver } from "../shared/jiti-cli.ts";
 import { buildSkillInjection, normalizeSkillInput, resolveSkillsWithFallback } from "../../agents/skills.ts";
 import { resolveChildCwd } from "../../shared/utils.ts";
@@ -155,11 +155,20 @@ export function formatAsyncStartedMessage(headline: string): string {
 	].join("\n");
 }
 
-/**
- * Check if jiti is available for async execution
- */
 export function isAsyncAvailable(runtime: PiRuntimeIdentity): boolean {
-	return ensureJitiCliPath(runtime.piPackageRoot) !== undefined;
+	if (runtime.kind !== "bun-binary") return ensureJitiCliPath(runtime.piPackageRoot) !== undefined;
+	try {
+		getPiSpawnCommand([], runtime);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function formatAsyncUnavailableError(runtime: PiRuntimeIdentity): string {
+	return runtime.kind === "bun-binary"
+		? `Cannot launch ${formatPiRuntimeTarget(runtime)}: executable is missing or inaccessible`
+		: `Cannot resolve jiti from selected Pi installation ${runtime.piPackageRoot}`;
 }
 
 /**
@@ -212,13 +221,11 @@ export function spawnRunner(
 	asyncDir: string,
 	deps: { ensureJiti?: (root: string) => string | undefined; spawnImpl?: typeof spawn; hostAliases?: (root: string) => Record<string, string> } = {},
 ): { pid?: number; error?: string } {
-	const ensureJiti = deps.ensureJiti ?? ensureJitiCliPath;
-	const jitiCliPath = ensureJiti(cfg.runtime.piPackageRoot);
-	if (!jitiCliPath) {
-		throw new PiRuntimeLaunchError(`Cannot resolve jiti from selected Pi installation ${cfg.runtime.piPackageRoot}`);
-	}
-
-	getPiSpawnCommand([], cfg.runtime);
+	const cfgPath = getAsyncConfigPath(suffix);
+	const runner = path.join(path.dirname(fileURLToPath(import.meta.url)), "subagent-runner.ts");
+	const helper = getHelperScriptCommand(runner, [cfgPath], cfg.runtime, {
+		aliases: true, ensureJiti: deps.ensureJiti, hostAliases: deps.hostAliases,
+	});
 	try {
 		const cwdStats = fs.statSync(cwd);
 		if (!cwdStats.isDirectory()) {
@@ -229,17 +236,11 @@ export function spawnRunner(
 	}
 
 	fs.mkdirSync(TEMP_ROOT_DIR, { recursive: true });
-	const cfgPath = getAsyncConfigPath(suffix);
 	fs.writeFileSync(cfgPath, JSON.stringify(cfg));
-	const runner = path.join(path.dirname(fileURLToPath(import.meta.url)), "subagent-runner.ts");
-
-	const aliases = (deps.hostAliases ?? resolveHostModuleAliases)(cfg.runtime.piPackageRoot);
-	const env = Object.keys(aliases).length > 0
-		? { ...process.env, JITI_ALIAS: JSON.stringify(aliases) }
-		: { ...process.env };
+	const env = { ...process.env, ...helper.env };
 	if (PINNED_AGENT_DIR_OVERRIDE) env.PI_CODING_AGENT_DIR = PINNED_AGENT_DIR_OVERRIDE;
 
-	return spawnDetachedWithLog(cfg.runtime.nodeExecPath, [jitiCliPath, runner, cfgPath], cwd, asyncDir, deps.spawnImpl ?? spawn, env);
+	return spawnDetachedWithLog(helper.command, helper.args, cwd, asyncDir, deps.spawnImpl ?? spawn, env);
 }
 
 type NestedStartWriter = (...args: Parameters<typeof writeNestedEvent>) => void | boolean;

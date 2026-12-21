@@ -39,7 +39,7 @@ import {
 	type StepOverrides,
 } from "../../shared/settings.ts";
 import { discoverAvailableSkills, normalizeSkillInput } from "../../agents/skills.ts";
-import { executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, isAsyncAvailable } from "../background/async-execution.ts";
+import { executeAsyncChain, executeAsyncSingle, formatAsyncStartedMessage, formatAsyncUnavailableError, isAsyncAvailable } from "../background/async-execution.ts";
 import { createForkContextResolver } from "../../shared/fork-context.ts";
 import { resolveCurrentSessionId, resolveSessionLabel } from "../../shared/session-identity.ts";
 import { formatControlNoticeMessage, resolveControlConfig, shouldNotifyControlEvent } from "../shared/subagent-control.ts";
@@ -1034,7 +1034,7 @@ function runAsyncPath(data: ExecutionContextData, deps: CallExecutorDeps): Agent
 
 	if (!isAsyncAvailable(data.runtime)) {
 		return {
-			content: [{ type: "text", text: `Cannot resolve jiti from selected Pi installation ${data.runtime.piPackageRoot}` }],
+			content: [{ type: "text", text: formatAsyncUnavailableError(data.runtime) }],
 			isError: true,
 			details: { mode: "single" as const, results: [] },
 		};
@@ -1239,7 +1239,7 @@ async function runChainPath(data: ExecutionContextData, deps: CallExecutorDeps):
 	if (chainResult.requestedAsync) {
 		if (!isAsyncAvailable(data.runtime)) {
 			return {
-				content: [{ type: "text", text: `Cannot resolve jiti from selected Pi installation ${data.runtime.piPackageRoot}` }],
+				content: [{ type: "text", text: formatAsyncUnavailableError(data.runtime) }],
 				isError: true,
 				details: { mode: "chain" as const, results: [] },
 			};
@@ -1699,7 +1699,7 @@ async function runParallelPath(data: ExecutionContextData, deps: CallExecutorDep
 		if (result.runInBackground) {
 			if (!isAsyncAvailable(data.runtime)) {
 				return {
-					content: [{ type: "text", text: `Cannot resolve jiti from selected Pi installation ${data.runtime.piPackageRoot}` }],
+					content: [{ type: "text", text: formatAsyncUnavailableError(data.runtime) }],
 					isError: true,
 					details: { mode: "parallel" as const, results: [] },
 				};
@@ -1985,7 +1985,7 @@ async function runSinglePath(data: ExecutionContextData, deps: CallExecutorDeps)
 		if (result.runInBackground) {
 			if (!isAsyncAvailable(data.runtime)) {
 				return {
-					content: [{ type: "text", text: `Cannot resolve jiti from selected Pi installation ${data.runtime.piPackageRoot}` }],
+					content: [{ type: "text", text: formatAsyncUnavailableError(data.runtime) }],
 					isError: true,
 					details: { mode: "single" as const, results: [] },
 				};

@@ -10,7 +10,9 @@ function writeJson(filePath: string, value: object): void {
 	fs.writeFileSync(filePath, JSON.stringify({ runtime, ...value }, null, 2), "utf-8");
 }
 
-const runtime = { nodeExecPath: "/origin/node", piEntryPath: "/origin/pi/cli.js", piPackageRoot: "/origin/pi" };
+const legacyRuntime = { nodeExecPath: "/origin/node", piEntryPath: "/origin/pi/cli.js", piPackageRoot: "/origin/pi" };
+const runtime = { kind: "node", ...legacyRuntime } as const;
+const compiled = { kind: "bun-binary", execPath: "/origin/pi-bin" } as const;
 
 describe("async resume lookup", () => {
 	for (const source of ["status", "result"] as const) it(`returns the original runtime from ${source}-only metadata across two custom roots`, () => {
@@ -20,8 +22,8 @@ describe("async resume lookup", () => {
 			const sessionFile = path.join(root, "session.jsonl");
 			fs.writeFileSync(sessionFile, "");
 			const resultsDir = path.join(root, "results");
-			if (source === "status") writeJson(path.join(roots[1], "run", "status.json"), { runId: "run", state: "complete", steps: [{ agent: "worker", status: "complete", sessionFile }] });
-			else writeJson(path.join(resultsDir, "run.json"), { id: "run", agent: "worker", sessionFile, success: true });
+			if (source === "status") writeJson(path.join(roots[1], "run", "status.json"), { runtime: legacyRuntime, runId: "run", state: "complete", steps: [{ agent: "worker", status: "complete", sessionFile }] });
+			else writeJson(path.join(resultsDir, "run.json"), { runtime: legacyRuntime, id: "run", agent: "worker", sessionFile, success: true });
 			const target = resolveAsyncResumeTarget({ id: "run" }, { asyncDirRoot: roots, resultsDir });
 			assert.deepEqual(target.runtime, runtime);
 			assert.equal(target.agent, "worker");
@@ -96,7 +98,9 @@ describe("async resume lookup", () => {
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
 
-	for (const [name, saved, expected] of [
+	for (const [name, saved, expected, result = runtime] of [
+		["mixed hosts", compiled, /conflict/],
+		["different compiled paths", compiled, /conflict/, { ...compiled, execPath: "/other/pi-bin" }],
 		["null", null, /not recorded/], ["array", [], /not recorded/],
 		["partial", { nodeExecPath: "/node" }, /invalid runtime/],
 		["relative", { ...runtime, piEntryPath: "cli.js" }, /invalid runtime/],
@@ -105,7 +109,7 @@ describe("async resume lookup", () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-runtime-shape-"));
 		try {
 			writeJson(path.join(root, "runs", "run", "status.json"), { runtime: saved, runId: "run", state: "complete", steps: [] });
-			writeJson(path.join(root, "results", "run.json"), { runtime, id: "run", success: true });
+			writeJson(path.join(root, "results", "run.json"), { runtime: result, id: "run", success: true });
 			assert.throws(() => resolveAsyncResumeTarget({ id: "run" }, { asyncDirRoot: path.join(root, "runs"), resultsDir: path.join(root, "results") }), expected);
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
@@ -159,7 +163,7 @@ describe("async resume lookup", () => {
 		} finally { fs.rmSync(root, { recursive: true, force: true }); }
 	});
 
-	it("resolves a completed single-child run from persisted status", () => {
+	for (const saved of [runtime, compiled]) it(`resolves a completed single-child run from matching ${saved.kind} records`, () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-async-resume-"));
 		try {
 			const asyncRoot = path.join(root, "runs");
@@ -167,6 +171,7 @@ describe("async resume lookup", () => {
 			fs.writeFileSync(sessionFile, "", "utf-8");
 			writeJson(path.join(asyncRoot, "run-abc", "status.json"), {
 				runId: "run-abc",
+				runtime: saved,
 				mode: "single",
 				state: "complete",
 				startedAt: 100,
@@ -177,6 +182,7 @@ describe("async resume lookup", () => {
 				steps: [{ agent: "worker", status: "complete" }],
 			});
 
+			writeJson(path.join(root, "results", "run-abc.json"), { runtime: saved, id: "run-abc", success: true });
 			const target = resolveAsyncResumeTarget({ id: "run-a" }, { asyncDirRoot: asyncRoot, resultsDir: path.join(root, "results") });
 
 			assert.equal(target.kind, "revive");
@@ -184,7 +190,7 @@ describe("async resume lookup", () => {
 			assert.equal(target.agent, "worker");
 			assert.equal(target.sessionFile, sessionFile);
 			assert.equal(target.cwd, root);
-			assert.deepEqual(target.runtime, runtime);
+			assert.deepEqual(target.runtime, saved);
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}

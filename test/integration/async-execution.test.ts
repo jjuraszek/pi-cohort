@@ -15,7 +15,6 @@ import { syncBuiltinESMExports } from "node:module";
 import defaultFs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
 import { chainModelScenario, createEventBus, createMockPi, createTempDir, events, makeAgent, makeMinimalCtx, makeParentSessionCtx, removeTempDir, tryImport } from "../support/helpers.ts";
 import type { MockPi } from "../support/helpers.ts";
 import { getArtifactPaths } from "../../src/shared/artifacts.ts";
@@ -2328,10 +2327,10 @@ ${script}`);
 		const [header, inherited, ...entries] = fs.readFileSync(file, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
 		assert.equal(header.version, 3);
 		assert.ok(inherited.id);
-		return { result, entries, sdk };
+		return { result, entries };
 	}
 
-	it("the detached runner uses the selected host SDK to exclude legacy history and earlier attempts on the same file", async t => {
+	it("the detached runner excludes legacy history and earlier attempts without importing the host SDK", async t => {
 		mockPi.onCall({ sessionSummaries: [savedSummary("first-attempt")], stderr: "429 rate limit exceeded", exitCode: 1 });
 		const streamed = savedSummary("stream-and-disk");
 		mockPi.onCall({ sessionSummaries: [savedSummary("second-attempt")], jsonl: [
@@ -2339,27 +2338,24 @@ ${script}`);
 			events.assistantMessage("Recovered"),
 		] });
 		const marker = path.join(tempDir, "selected-pi-loaded");
-		const { result, sdk } = await runLegacySession(t, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, import.meta.url);\n`);
+		const { result } = await runLegacySession(t, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, import.meta.url);\n`);
 		assert.deepEqual(result.modelAttempts.map((attempt: ModelAttempt) => attempt.usage), [
 			{ input: 2, output: 3, cacheRead: 4, cacheWrite: 5, cost: 0.10, turns: 0 },
 			{ input: 104, output: 56, cacheRead: 8, cacheWrite: 10, cost: 0.201, turns: 1 },
 		]);
-		assert.equal(fs.readFileSync(marker, "utf8"), pathToFileURL(sdk).href);
+		assert.equal(fs.existsSync(marker), false);
 		assert.doesNotMatch(fs.readFileSync(path.join(tempDir, "events.jsonl"), "utf8"), /subagent\.child\.accounting/);
 	});
 
-	it("keeps streamed usage when the selected host SDK throws during import", async t => {
+	it("includes disk-only charges after migration even with a broken host SDK", async t => {
 		mockPi.onCall({ sessionSummaries: [savedSummary("disk-only")], jsonl: [events.assistantMessage("Done")] });
 		const { result, entries } = await runLegacySession(t, 'throw new Error("selected SDK import failed");\n');
 		const summary = entries.find(entry => entry.type === "branch_summary" && entry.id === "disk-only");
 		assert.equal(summary?.usage.cost.total, 0.10);
 		assert.deepEqual(result.modelAttempts.map((attempt: ModelAttempt) => attempt.usage), [
-			{ input: 100, output: 50, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 },
+			{ input: 102, output: 53, cacheRead: 4, cacheWrite: 5, cost: 0.101, turns: 1 },
 		]);
-		const diagnostics = fs.readFileSync(path.join(tempDir, "events.jsonl"), "utf8").trimEnd().split("\n")
-			.map(line => JSON.parse(line)).filter(event => event.type === "subagent.child.accounting");
-		assert.equal(diagnostics.length, 1);
-		assert.match(diagnostics[0].message, /selected SDK import failed/);
+		assert.doesNotMatch(fs.readFileSync(path.join(tempDir, "events.jsonl"), "utf8"), /subagent\.child\.accounting/);
 	});
 
 	it("rejects a streaming attempt when its close-time diagnostic cannot be written", { timeout: 10_000 }, async () => {

@@ -728,6 +728,8 @@ describe("nested event parsing and projection", () => {
 });
 
 describe("durable nested origins", () => {
+	const runtime = { kind: "node", nodeExecPath: process.execPath, piEntryPath: path.resolve("pi.js"), piPackageRoot: path.resolve("package") } as const;
+
 	it("keeps a finished child under its parent when the child's start file sorts first", () => {
 		const route = trackRoute();
 		const parent = { ...child("P", "running", 10), steps: [] };
@@ -762,7 +764,6 @@ describe("durable nested origins", () => {
 
 	it("keeps the saved origin and start fields when the completion file sorts before the start", () => {
 		const route = trackRoute();
-		const runtime = { nodeExecPath: process.execPath, piEntryPath: path.resolve("pi.js"), piPackageRoot: path.resolve("package") };
 		const sessionRoot = path.resolve("sessions/origin");
 		const run = { ...child("origin", "queued", 100), steps: [] };
 		writeNestedEvent(route, { type: "subagent.nested.started", ts: 100, parentRunId: route.rootRunId, child: { ...run, runtime, sessionRoot } });
@@ -788,7 +789,6 @@ describe("durable nested origins", () => {
 		const route = trackRoute();
 		assert.equal(path.dirname(path.dirname(route.eventSink)), NESTED_EVENTS_DIR);
 		assert.equal(NESTED_EVENTS_DIR, path.join(RUN_STATE_ROOT_DIR, "nested-subagent-events"));
-		const runtime = { nodeExecPath: process.execPath, piEntryPath: path.resolve("pi.js"), piPackageRoot: path.resolve("package") };
 		const origin = { ...child("origin", "running", 100), runtime, sessionRoot: path.resolve("sessions/origin") };
 		writeNestedEvent(route, { type: "subagent.nested.started", ts: 100, parentRunId: "root-run", child: origin });
 		writeNestedEvent(route, { type: "subagent.nested.updated", ts: 200, parentRunId: "root-run", child: child("origin", "running", 200) });
@@ -803,7 +803,6 @@ describe("durable nested origins", () => {
 	for (const update of ["runtime-only", "root-only", "complete-pair", "public-progress"] as const) {
 		it(`preserves a stamped origin atomically across ${update} updates`, () => {
 			const route = trackRoute();
-			const runtime = { nodeExecPath: process.execPath, piEntryPath: path.resolve("pi.js"), piPackageRoot: path.resolve("package") };
 			const sessionRoot = path.resolve("sessions/origin");
 			const replacementRuntime = { ...runtime, piEntryPath: path.resolve("other-pi.js") };
 			const metadata = update === "runtime-only" ? { runtime: replacementRuntime }
@@ -829,7 +828,6 @@ describe("durable nested origins", () => {
 
 	for (const container of ["children", "steps", "children-to-steps", "steps-to-children", "step-position", "deep-children"] as const) {
 		it(`preserves embedded origins by ID across ${container} snapshots`, () => {
-			const runtime = { nodeExecPath: process.execPath, piEntryPath: path.resolve("pi.js"), piPackageRoot: path.resolve("package") };
 			const sessionRoot = path.resolve("sessions/origin");
 			const origin = { ...child("origin", "running", 100, "parent"), runtime, sessionRoot };
 			const inSteps = container === "steps" || container === "steps-to-children" || container === "step-position";

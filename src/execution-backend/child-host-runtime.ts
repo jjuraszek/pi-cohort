@@ -21,6 +21,7 @@ function attemptEnvironment(parent: Readonly<Record<string, string>>, surfacePre
 	const surfaceOwned = (key: string) => surfacePrefixes.some(prefix => key.startsWith(prefix));
 	const environment = Object.fromEntries(Object.entries(parent).filter(([key]) => !surfaceOwned(key)));
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined && surfaceOwned(key)) environment[key] = value;
+	delete environment.BUN_BE_BUN;
 	return environment;
 }
 

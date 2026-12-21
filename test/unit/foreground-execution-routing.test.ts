@@ -602,7 +602,7 @@ describe("runSync execution backend routing", () => {
 				syncBuiltinESMExports();
 				if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
 				process.argv[1] = originalEntry;
-				fs.rmSync(dir, { recursive: true, force: true });
+				fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 			}
 		});
 	});

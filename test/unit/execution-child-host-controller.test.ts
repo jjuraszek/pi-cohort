@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { ChildHostLeaseError, createChildHostController } from "../../src/execution-backend/child-host-controller.ts";
 import { createMockPi } from "../support/mock-pi.ts";
-import { PiRuntimeLaunchError } from "../../src/runs/shared/pi-spawn.ts";
+import { getPiSpawnCommand, PiRuntimeLaunchError } from "../../src/runs/shared/pi-spawn.ts";
 import { PI_COHORT_CHILD_HOST_CONFIG } from "../../src/execution-backend/child-host-runtime.ts";
 import { CHILD_HOST_PROTOCOL_VERSION, decodeChildHostFrames, encodeChildHostMessage } from "../../src/execution-backend/child-host-protocol.ts";
 import type { ExecutionBackend, ExecutionBackendEvent, ExecutionSurfaceRequest } from "../../src/execution-backend/types.ts";
@@ -118,18 +118,19 @@ describe("execution child host controller setup", () => {
 			assert.equal(launches, 1);
 		} finally { aborter.abort(); mock.uninstall(); }
 	});
-	it("rejects an unavailable selected Node before backend launch and removes private setup", async () => {
-		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "child-host-missing-node-"));
+	for (const field of ["nodeExecPath", "piEntryPath", "execPath"] as const) it(`rejects a missing ${field} before backend launch and removes private setup`, async () => {
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "child-host-missing-"));
 		fs.rmdirSync(directory);
 		const fileSystem = { ...fs, mkdtempSync: () => { fs.mkdirSync(directory); return directory; } } as typeof fs;
-		const selectedNode = path.join(directory, "unavailable-node");
+		const missing = path.join(directory, field);
+		const selected = field === "execPath" ? { kind: "bun-binary" as const, execPath: missing } : { ...runtime, [field]: missing };
 		let launches = 0;
 		const selectedBackend = { ...backend, async launch() { launches++; throw new Error("unexpected backend launch"); } };
 		const { dependencies } = fakeHostDependencies();
 		await assert.rejects(createChildHostController(
-			{ runtime: { ...runtime, nodeExecPath: selectedNode }, backend: selectedBackend, runId: "run", childId: "child", cwd: os.tmpdir(), signal: new AbortController().signal },
-			{ ...dependencies, fs: fileSystem },
-		), error => error instanceof PiRuntimeLaunchError && error.message.includes(selectedNode));
+			{ runtime: selected, backend: selectedBackend, runId: "run", childId: "child", cwd: os.tmpdir(), signal: new AbortController().signal },
+			{ ...dependencies, fs: fileSystem, ensureJiti: () => assert.fail("unexpected jiti lookup") },
+		), error => error instanceof PiRuntimeLaunchError && error.message.includes(missing));
 		assert.equal(launches, 0);
 		assert.equal(fs.existsSync(directory), false);
 	});
@@ -217,34 +218,44 @@ describe("execution child host controller attempts", () => {
 		});
 	}
 
-	it("maps a host spawn-error frame to the selected runtime error and permits cleanup", { timeout: 1_000 }, async () => {
+	const binary = { kind: "bun-binary", execPath: path.join(fixture.dir, "pi-bin") } as const;
+	for (const selectedRuntime of [runtime, binary]) it(`maps a host spawn-error frame to the selected ${selectedRuntime.kind} runtime and permits cleanup`, {
+		timeout: 5_000, skip: selectedRuntime.kind === "bun-binary" && process.platform === "win32",
+	}, async () => {
 		const aborter = new AbortController();
 		const { server, dependencies } = fakeHostDependencies();
 		let launches = 0;
 		let releases = 0;
 		let directory = "";
-		const selectedRuntime = { ...runtime, nodeExecPath: "/selected/node", piEntryPath: "/selected/pi.js" };
+		const compiled = selectedRuntime.kind === "bun-binary";
+		if (compiled) fs.writeFileSync(selectedRuntime.execPath, '#!/bin/sh\n[ "$BUN_BE_BUN:$1" = "1:--eval" ] && printf pi-cohort-bun:1.4.3\n', { mode: 0o755 });
 		const selectedBackend: ExecutionBackend = { ...backend, async launch(request) {
 			launches++;
+			if (compiled) {
+				assert.equal(request.command, selectedRuntime.execPath);
+				assert.equal(request.args.length, 1);
+				assert.equal(path.basename(request.args[0]), "child-host-runtime.ts");
+				assert.equal(request.environment.BUN_BE_BUN, "1");
+			}
 			directory = path.dirname(request.environment[PI_COHORT_CHILD_HOST_CONFIG]);
 			return { ...emptyLease(), async release() { releases++; } };
 		} };
 		try {
 			const controller = await createChildHostController(
 				{ runtime: selectedRuntime, backend: selectedBackend, runId: "run", childId: "child", cwd: os.tmpdir(), signal: aborter.signal },
-				{ childHostCommand: () => ({ command: "echo", args: [] }), ...dependencies },
+				{ ...dependencies, ensureJiti: compiled ? () => assert.fail("unexpected jiti lookup") : undefined },
 			);
 			const socket = connectFakeHost(server);
 			await controller.ready;
 			const sent: string[] = [];
 			socket.write = (data, callback) => { sent.push(data); callback?.(); return true; };
-			const attempt = { attemptId: "attempt", command: selectedRuntime.nodeExecPath, args: [selectedRuntime.piEntryPath], cwd: os.tmpdir(), environment: {} };
+			const { command, args } = getPiSpawnCommand([], selectedRuntime);
+			const attempt = { attemptId: "attempt", command, args, cwd: os.tmpdir(), environment: {} };
 			const pending = controller.startAttempt(attempt);
 			const rejected = assert.rejects(pending, error => {
 				assert.ok(error instanceof PiRuntimeLaunchError);
 				assert.match(error.message, /spawn error/);
-				assert.ok(error.message.includes(selectedRuntime.nodeExecPath));
-				assert.ok(error.message.includes(selectedRuntime.piEntryPath));
+				assert.ok(error.message.includes(compiled ? `compiled Pi executable ${command}` : `${command} ${args[0]}`));
 				return true;
 			});
 			socket.emit("data", encodeChildHostMessage({ protocolVersion: CHILD_HOST_PROTOCOL_VERSION, kind: "attempt_spawn_error", runId: "run", childId: "child", attemptId: attempt.attemptId }));

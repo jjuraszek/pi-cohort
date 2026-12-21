@@ -1,7 +1,11 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Compile } from "typebox/compile";
+import Ajv, { type ValidateFunction } from "ajv";
+import Ajv2019 from "ajv/dist/2019.js";
+import Ajv2020 from "ajv/dist/2020.js";
+import AjvDraft04 from "ajv-draft-04";
+import addFormats from "ajv-formats";
 import type { JsonSchemaObject } from "../../shared/types.ts";
 
 export const STRUCTURED_OUTPUT_SCHEMA_ENV = "PI_SUBAGENT_STRUCTURED_OUTPUT_SCHEMA";
@@ -16,9 +20,32 @@ export interface StructuredOutputRuntime {
 	outputPath: string;
 }
 
-interface CompiledJsonSchema {
-	Check(value: unknown): boolean;
-	Errors(value: unknown): Iterable<{ instancePath?: string; message?: string }>;
+const modernKeywords = new Set(["prefixItems", "unevaluatedProperties", "unevaluatedItems", "dependentRequired", "dependentSchemas"]);
+const schemaMaps = new Set(["$defs", "definitions", "properties", "patternProperties", "dependencies"]);
+const subschemas = new Set([
+	"items", "additionalItems", "contains", "additionalProperties", "propertyNames",
+	"allOf", "anyOf", "oneOf", "not", "if", "then", "else", "contentSchema",
+]);
+
+// Only descend into schemas: property names and literal values can also look like keywords.
+function hasModernKeyword(schema: unknown): boolean {
+	if (!schema || typeof schema !== "object") return false;
+	if (Array.isArray(schema)) return schema.some(hasModernKeyword);
+	return Object.entries(schema).some(([key, value]) => {
+		if (modernKeywords.has(key)) return true;
+		if (schemaMaps.has(key) && value && typeof value === "object") return Object.values(value).some(hasModernKeyword);
+		return subschemas.has(key) && hasModernKeyword(value);
+	});
+}
+
+function schemaDialect(schema: JsonSchemaObject) {
+	if (schema.$schema === undefined) return hasModernKeyword(schema) ? Ajv2020 : Ajv;
+	switch (String(schema.$schema).replace(/#$/, "")) {
+		case "https://json-schema.org/draft/2020-12/schema": return Ajv2020;
+		case "https://json-schema.org/draft/2019-09/schema": return Ajv2019;
+		case "http://json-schema.org/draft-04/schema": return AjvDraft04;
+		default: return Ajv;
+	}
 }
 
 export function assertJsonSchemaObject(schema: unknown, label = "outputSchema"): asserts schema is JsonSchemaObject {
@@ -39,14 +66,18 @@ export function createStructuredOutputRuntime(schema: JsonSchemaObject, baseDir?
 }
 
 export function validateStructuredOutputValue(schema: JsonSchemaObject, value: unknown): { status: "valid" } | { status: "invalid"; message: string } {
-	let validator: CompiledJsonSchema;
+	let validator: ValidateFunction;
 	try {
-		validator = (Compile as (schema: unknown) => CompiledJsonSchema)(schema);
+		if (schema.$async) throw new Error("asynchronous schemas are not supported");
+		const Dialect = schemaDialect(schema);
+		const ajv = new Dialect({ allErrors: true, strict: false, logger: false });
+		addFormats(ajv);
+		validator = ajv.compile(schema);
 	} catch (error) {
 		return { status: "invalid", message: `invalid outputSchema: ${error instanceof Error ? error.message : String(error)}` };
 	}
-	if (validator.Check(value)) return { status: "valid" };
-	const errors = [...validator.Errors(value)]
+	if (validator(value)) return { status: "valid" };
+	const errors = (validator.errors ?? [])
 		.slice(0, 8)
 		.map((error) => {
 			const pathText = error.instancePath ? error.instancePath.replace(/^\//, "").replace(/\//g, ".") : "root";

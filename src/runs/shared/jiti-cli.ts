@@ -1,7 +1,8 @@
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createRequire } from "node:module";
-import { PI_CODING_AGENT_PACKAGE } from "./pi-spawn.ts";
+import { getPiSpawnCommand, PI_CODING_AGENT_PACKAGE, PiRuntimeLaunchError, type PiRuntimeIdentity } from "./pi-spawn.ts";
 
 function resolveJitiCliFromPackageJson(packageJsonPath: string): string | undefined {
 	if (!fs.existsSync(packageJsonPath)) return undefined;
@@ -67,3 +68,41 @@ export function createJitiCliResolver(deps: { resolve?: (piPackageRoot: string) 
 }
 
 export const ensureJitiCliPath = createJitiCliResolver();
+
+const verifiedInterpreters = new Set<string>();
+
+function verifyBunInterpreter(execPath: string): void {
+	if (verifiedInterpreters.has(execPath)) return;
+	// A binary ignoring BUN_BE_BUN could treat the helper path as a Pi prompt.
+	const probe = spawnSync(execPath, ["--eval", "process.stdout.write('pi-cohort-bun:' + (process.versions.bun ?? ''))"], {
+		env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", windowsHide: true,
+	});
+	if (probe.error !== undefined || probe.status !== 0 || !/^pi-cohort-bun:\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(probe.stdout)) {
+		throw new PiRuntimeLaunchError(`Cannot run ${execPath} as a Bun interpreter with BUN_BE_BUN=1`);
+	}
+	verifiedInterpreters.add(execPath);
+}
+
+export function getHelperScriptCommand(
+	scriptPath: string, args: string[], runtime: PiRuntimeIdentity,
+	options: {
+		aliases?: boolean;
+		ensureJiti?: typeof ensureJitiCliPath;
+		hostAliases?: typeof resolveHostModuleAliases;
+		verifyBunInterpreter?: typeof verifyBunInterpreter;
+	} = {},
+): { command: string; args: string[]; env: Record<string, string> } {
+	const { command } = getPiSpawnCommand([], runtime);
+	if (runtime.kind === "bun-binary") {
+		(options.verifyBunInterpreter ?? verifyBunInterpreter)(command);
+		return { command, args: [scriptPath, ...args], env: { BUN_BE_BUN: "1" } };
+	}
+	const jiti = (options.ensureJiti ?? ensureJitiCliPath)(runtime.piPackageRoot);
+	if (!jiti) throw new PiRuntimeLaunchError(`jiti for selected Pi installation ${runtime.piPackageRoot} could not be found`);
+	const env: Record<string, string> = {};
+	if (options.aliases) {
+		const aliases = (options.hostAliases ?? resolveHostModuleAliases)(runtime.piPackageRoot);
+		if (Object.keys(aliases).length) env.JITI_ALIAS = JSON.stringify(aliases);
+	}
+	return { command, args: [jiti, scriptPath, ...args], env };
+}
