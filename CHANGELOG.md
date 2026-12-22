@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Compiled standalone Pi executables (such as Pi-Bolt) can now launch foreground, detached, chain, resume, and external child-host subagents as well as helper scripts and HTML session exports without requiring `node` or `pi` on `PATH`. Detached run state persists the captured runtime identity and migrates earlier state records inline, and missing pinned executables or hosts lacking `BUN_BE_BUN=1` interpreter support fail closed with an explicit error. (#95)
+
+### Changed
+- Structured-output schema validation now runs on Ajv instead of `@sinclair/typebox`, moving `@sinclair/typebox` to `peerDependencies` and eliminating startup and `doctor` false positives on compiled hosts. (#95)
+
 ## [8.8.0] - 2026-12-21
 
 ### Added
