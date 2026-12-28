@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { getPiSpawnCommand, PI_CODING_AGENT_PACKAGE, PiRuntimeLaunchError, type PiRuntimeIdentity } from "./pi-spawn.ts";
 
 function resolveJitiCliFromPackageJson(packageJsonPath: string): string | undefined {
@@ -69,12 +70,13 @@ export function createJitiCliResolver(deps: { resolve?: (piPackageRoot: string) 
 
 export const ensureJitiCliPath = createJitiCliResolver();
 
+const BUN_PROBE_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "bun-probe.ts");
 const verifiedInterpreters = new Set<string>();
 
 function verifyBunInterpreter(execPath: string): void {
 	if (verifiedInterpreters.has(execPath)) return;
-	// A binary ignoring BUN_BE_BUN could treat the helper path as a Pi prompt.
-	const probe = spawnSync(execPath, ["--eval", "process.stdout.write('pi-cohort-bun:' + (process.versions.bun ?? ''))"], {
+	// Pass Bun-only flags before the probe script so a binary ignoring BUN_BE_BUN rejects them instead of treating the path as a Pi prompt.
+	const probe = spawnSync(execPath, ["-b", "--no-env-file", BUN_PROBE_SCRIPT], {
 		env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", windowsHide: true,
 	});
 	if (probe.error !== undefined || probe.status !== 0 || !/^pi-cohort-bun:\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(probe.stdout)) {

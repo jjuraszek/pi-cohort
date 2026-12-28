@@ -4,6 +4,8 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "@earendil-works/pi-coding-agent";
 import { isAsyncAvailable, spawnRunner } from "../../src/runs/background/async-execution.ts";
 import { getHelperScriptCommand } from "../../src/runs/shared/jiti-cli.ts";
 import { PiRuntimeLaunchError } from "../../src/runs/shared/pi-spawn.ts";
@@ -32,9 +34,13 @@ test("compiled helpers require a successful bounded Bun probe, then recheck avai
 	const execPath = path.join(pi.dir, "pi-bin");
 	fs.writeFileSync(execPath, "", { mode: 0o755 });
 	const runtime = { kind: "bun-binary", execPath } as const;
+	const probeScript = fileURLToPath(new URL("../../src/runs/shared/bun-probe.ts", import.meta.url));
+	assert.equal(fs.existsSync(probeScript), true);
+	let capturedArgs: string[] = [];
 	const probe = t.mock.method(childProcess, "spawnSync", (file, args, options) => {
 		assert.equal(file, execPath);
-		assert.deepEqual(args, ["--eval", "process.stdout.write('pi-cohort-bun:' + (process.versions.bun ?? ''))"]);
+		assert.deepEqual(args, ["-b", "--no-env-file", probeScript]);
+		capturedArgs = [...args];
 		assert.equal(options.env.BUN_BE_BUN, "1");
 		assert.equal(options.timeout, 5000);
 		assert.equal(options.killSignal, "SIGKILL");
@@ -65,4 +71,8 @@ test("compiled helpers require a successful bounded Bun probe, then recheck avai
 	assert.equal(isAsyncAvailable(runtime), false);
 	assert.throws(command, PiRuntimeLaunchError);
 	assert.equal(probe.mock.callCount(), failures.length + 1);
+	const parsed = parseArgs(capturedArgs);
+	assert.equal(parsed.diagnostics.some(diagnostic => diagnostic.type === "error"), true);
+	assert.deepEqual(parsed.messages, []);
+	assert.deepEqual(parsed.fileArgs, []);
 });
