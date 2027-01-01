@@ -31,23 +31,25 @@ import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 if (${interpreter} && process.env.BUN_BE_BUN === "1") {
 	const [script] = process.argv.splice(1, 1);
+	while (process.argv[1] === "-b" || process.argv[1] === "--no-env-file") process.argv.splice(1, 1);
 	if (process.argv[1] === "--eval") {
-		process.versions.bun = "1.4.3";
-		eval(process.argv[2]);
-	} else {
-		if (process.platform === "win32") {
-			for (const method of ["spawn", "execFile"]) {
-				const launch = childProcess[method];
-				childProcess[method] = (file, args, ...rest) => launch(file, file === process.execPath ? [script, ...args] : args, ...rest);
-			}
-			syncBuiltinESMExports();
-		}
-		await import(pathToFileURL(process.argv[1]).href);
+		console.error("error: --eval can't be used with this executable because --trim removed the feature it needs");
+		process.exit(1);
 	}
+	process.versions.bun = "1.4.3";
+	if (process.platform === "win32") {
+		for (const method of ["spawn", "execFile"]) {
+			const launch = childProcess[method];
+			childProcess[method] = (file, args, ...rest) => launch(file, file === process.execPath ? [script, ...args] : args, ...rest);
+		}
+		syncBuiltinESMExports();
+	}
+	await import(pathToFileURL(process.argv[1]).href);
 } else if (process.argv[2] === "--version") {
 	console.log("1.10.0");
-} else if (process.argv[2] === "--eval") {
-	console.log("Error: Unknown option: --eval");
+} else if (process.argv.slice(2).some(arg => arg === "-b" || arg === "--eval" || arg === "--no-env-file")) {
+	console.error("Error: Unknown option");
+	process.exit(1);
 } else if (process.argv[2] === "--export") {
 	const [, , , session, output] = process.argv;
 	if (session.endsWith("fail.jsonl")) {
@@ -56,6 +58,7 @@ if (${interpreter} && process.env.BUN_BE_BUN === "1") {
 	}
 	fs.writeFileSync(output, "<html>" + fs.readFileSync(session, "utf8") + "</html>");
 } else {
+	fs.appendFileSync(${JSON.stringify(path.join(cwd, "prompt-calls.log"))}, JSON.stringify(process.argv.slice(2)) + "\\n");
 	if (process.argv.includes("--session")) {
 		const session = process.argv[process.argv.indexOf("--session") + 1];
 		if (fs.existsSync(session + ".migrated")) fs.writeFileSync(session, fs.readFileSync(session + ".migrated"));
@@ -105,6 +108,20 @@ test("compiled Pi ignoring BUN_BE_BUN cannot launch helpers or publish runner co
 		runtime, backend, runId: "run", childId: "child", cwd, signal: AbortSignal.timeout(5_000),
 	}), PiRuntimeLaunchError);
 	assert.equal(backend.state.lastRequest, undefined);
+	assert.equal(fs.existsSync(path.join(cwd, "prompt-calls.log")), false);
+});
+
+test("compiled Bun host without --eval support launches helpers via script probe", t => {
+	const { execPath } = compiledHost(t);
+	const evalProbe = childProcess.spawnSync(execPath, ["--eval", "process.stdout.write('ok')"], {
+		env: { ...process.env, BUN_BE_BUN: "1" }, encoding: "utf8",
+	});
+	assert.notEqual(evalProbe.status, 0);
+	assert.match(evalProbe.stderr, /--eval.*--trim/);
+	const runtime = { kind: "bun-binary", execPath } as const;
+	assert.deepEqual(getHelperScriptCommand("helper.ts", ["arg"], runtime), {
+		command: execPath, args: ["helper.ts", "arg"], env: { BUN_BE_BUN: "1" },
+	});
 });
 
 const first = { agent: "worker", task: "First" };

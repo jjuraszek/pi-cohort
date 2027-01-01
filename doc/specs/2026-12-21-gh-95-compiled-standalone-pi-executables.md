@@ -1,5 +1,6 @@
 # Support Compiled Standalone Pi Executables Without Node
 
+> **Superseded by:** [jjuraszek/pi-cohort#98](https://github.com/jjuraszek/pi-cohort/pull/98) - Design > Architecture, responsibilities, and data flow (Compiled Bun preflight probe)
 **Ticket:** #95
 **Date:** 2026-12-21
 **Goal:** Support compiled standalone Bun-based Pi executables (verified on Pi-Bolt; compatible with Bun-compiled Pi binaries supporting `BUN_BE_BUN` interpreter mode) across foreground, background/resume, external child host, session migration, HTML export, backend reload, and doctor without requiring Node on `PATH`, while preserving Node CLI and SDK pinning and fail-closed safety.
