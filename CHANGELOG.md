@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [8.9.1] - 2027-01-01
 
 ### Fixed
 - Compiled standalone Pi executables built without Bun's `--eval` flag (such as trimmed Pi-Bolt builds) can now launch background subagents and external child hosts. The `BUN_BE_BUN=1` preflight probe runs a shipped probe script with Bun-only flags (`-b --no-env-file`) instead of `--eval`, so binaries that ignore `BUN_BE_BUN` still fail closed without treating the probe path as a Pi prompt.
